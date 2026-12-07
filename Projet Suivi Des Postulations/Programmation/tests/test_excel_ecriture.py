@@ -1,0 +1,147 @@
+"""Tests de l'écriture sûre, sur des classeurs factices dans un dossier temporaire."""
+
+from datetime import date
+
+import pytest
+from openpyxl import Workbook, load_workbook
+from openpyxl.worksheet.datavalidation import DataValidation
+
+from suivi.excel_ecriture import (
+    ExcelOuvertError,
+    IdIntrouvableError,
+    classeur_en_ecriture,
+    enregistrer_candidature,
+    mettre_a_jour_etat,
+    sauvegarder,
+)
+from suivi.excel_io import lire_candidatures, lire_offres
+from suivi.models import Candidature, EtatOffre
+
+
+@pytest.fixture
+def classeur(tmp_path):
+    """Un petit Suivi_CV.xlsx avec 2 offres, une formule et une liste déroulante."""
+    wb = Workbook()
+    f1 = wb.active
+    f1.title = "Offres_A_Traiter"
+    f1.append(["ID", "Lien Offre", "Etat", "Fichier Texte"])
+    f1.append(["CAND-001", "https://exemple.fr/1", "à traiter", None])
+    f1.append(["CAND-002", "https://exemple.fr/2", "à traiter", None])
+    f1["F1"] = '=COUNTIF(C:C,"à traiter")'  # une formule, qui doit survivre à l'écriture
+    liste = DataValidation(type="list", formula1='"à traiter,cv créé,fichier texte nécessaire"')
+    liste.add("C2:C100")
+    f1.add_data_validation(liste)
+    f2 = wb.create_sheet("Suivi_Candidatures")
+    f2.append([
+        "ID", "Date d'envoi", "Date de relance", "Application", "Intitulé du poste",
+        "Entreprise", "Lieu", "Salaire", "Lien offre", "Chemin PDF CV",
+        "Chemin PDF Lettre", "Résumé de l'offre",
+    ])
+    f2["H6"] = " "  # comme dans ton vrai fichier : une cellule avec juste un espace
+    chemin = tmp_path / "Suivi_CV.xlsx"
+    wb.save(chemin)
+    return chemin
+
+
+@pytest.fixture
+def sauvegardes(tmp_path):
+    return tmp_path / "Sauvegardes"
+
+
+def test_etat_modifie_sur_la_bonne_ligne(classeur, sauvegardes):
+    ancien = mettre_a_jour_etat(classeur, "cand-002", EtatOffre.CV_CREE, sauvegardes)
+
+    assert ancien == "à traiter"
+    etats = {o.id: o.etat for o in lire_offres(classeur).offres}
+    assert etats == {"CAND-001": EtatOffre.A_TRAITER, "CAND-002": EtatOffre.CV_CREE}
+
+
+def test_formule_et_liste_deroulante_conservees(classeur, sauvegardes):
+    mettre_a_jour_etat(classeur, "CAND-001", EtatOffre.CV_CREE, sauvegardes)
+
+    feuille = load_workbook(classeur)["Offres_A_Traiter"]
+    assert feuille["F1"].value == '=COUNTIF(C:C,"à traiter")'
+    assert len(feuille.data_validations.dataValidation) == 1
+
+
+def test_sauvegarde_creee_avec_le_contenu_d_avant(classeur, sauvegardes):
+    mettre_a_jour_etat(classeur, "CAND-001", EtatOffre.CV_CREE, sauvegardes)
+
+    copies = list(sauvegardes.glob("Suivi_CV_*.xlsx"))
+    assert len(copies) == 1
+    assert lire_offres(copies[0]).offres[0].etat is EtatOffre.A_TRAITER  # l'ancienne version
+
+
+def test_seules_les_10_dernieres_sauvegardes_gardees(classeur, sauvegardes):
+    for _ in range(13):
+        sauvegarder(classeur, sauvegardes)
+    assert len(list(sauvegardes.glob("Suivi_CV_*.xlsx"))) == 10
+
+
+def test_refus_si_excel_ouvert(classeur, sauvegardes):
+    (classeur.parent / "~$Suivi_CV.xlsx").touch()  # simule Excel ouvert
+    with pytest.raises(ExcelOuvertError):
+        mettre_a_jour_etat(classeur, "CAND-001", EtatOffre.CV_CREE, sauvegardes)
+    assert lire_offres(classeur).offres[0].etat is EtatOffre.A_TRAITER  # rien n'a changé
+
+
+def test_id_introuvable(classeur, sauvegardes):
+    with pytest.raises(IdIntrouvableError):
+        mettre_a_jour_etat(classeur, "CAND-999", EtatOffre.CV_CREE, sauvegardes)
+
+
+def test_erreur_dans_le_bloc_rien_n_est_enregistre(classeur, sauvegardes):
+    with pytest.raises(RuntimeError):
+        with classeur_en_ecriture(classeur, sauvegardes) as wb:
+            wb["Offres_A_Traiter"]["C2"] = "cv créé"
+            raise RuntimeError("panne simulée en plein milieu")
+
+    assert lire_offres(classeur).offres[0].etat is EtatOffre.A_TRAITER
+    # et aucun fichier temporaire ne traîne dans le dossier
+    assert sorted(p.name for p in classeur.parent.glob("*.xlsx")) == ["Suivi_CV.xlsx"]
+
+
+# --- Feuille 2 : enregistrer_candidature ---------------------------------------
+def test_candidature_creee_sur_la_premiere_ligne_vide(classeur, sauvegardes):
+    action, ligne = enregistrer_candidature(
+        classeur, Candidature(id="CAND-001", entreprise="ACME", intitule_poste="Data Analyst"),
+        sauvegardes,
+    )
+    assert (action, ligne) == ("créée", 2)
+    c = lire_candidatures(classeur).candidatures[0]
+    assert (c.id, c.entreprise, c.intitule_poste) == ("CAND-001", "ACME", "Data Analyst")
+
+
+def test_deux_candidatures_sur_deux_lignes(classeur, sauvegardes):
+    enregistrer_candidature(classeur, Candidature(id="CAND-001"), sauvegardes)
+    _, ligne = enregistrer_candidature(classeur, Candidature(id="CAND-002"), sauvegardes)
+    assert ligne == 3
+
+
+def test_mise_a_jour_complete_sans_effacer(classeur, sauvegardes):
+    enregistrer_candidature(
+        classeur, Candidature(id="CAND-001", entreprise="ACME", details_utiles="note perso"),
+        sauvegardes,
+    )
+    action, ligne = enregistrer_candidature(
+        classeur, Candidature(id="cand-001", lieu="Bordeaux"), sauvegardes
+    )
+    assert (action, ligne) == ("mise à jour", 2)
+    c = lire_candidatures(classeur).candidatures[0]
+    assert (c.entreprise, c.lieu, c.details_utiles) == ("ACME", "Bordeaux", "note perso")
+    assert len(lire_candidatures(classeur).candidatures) == 1  # pas de doublon
+
+
+def test_colonne_resume_renommee_en_details_utiles(classeur, sauvegardes):
+    enregistrer_candidature(classeur, Candidature(id="CAND-001"), sauvegardes)
+    entetes = [c.value for c in load_workbook(classeur)["Suivi_Candidatures"][1]]
+    assert "Détails utiles" in entetes and "Résumé de l'offre" not in entetes
+
+
+def test_date_ecrite_au_format_francais(classeur, sauvegardes):
+    enregistrer_candidature(
+        classeur, Candidature(id="CAND-001", date_envoi=date(2026, 12, 7)), sauvegardes
+    )
+    cellule = load_workbook(classeur)["Suivi_Candidatures"]["B2"]
+    assert cellule.number_format == "DD/MM/YYYY"
+    assert lire_candidatures(classeur).candidatures[0].date_envoi == date(2026, 12, 7)

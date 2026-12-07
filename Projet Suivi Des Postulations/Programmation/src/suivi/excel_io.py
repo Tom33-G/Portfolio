@@ -78,7 +78,7 @@ def _normaliser_entete(valeur: object) -> str:
     return normaliser_texte(texte)
 
 
-def _reperer_colonnes(feuille: Worksheet, correspondances: dict[str, str]) -> dict[str, int]:
+def reperer_colonnes(feuille: Worksheet, correspondances: dict[str, str]) -> dict[str, int]:
     """Lit la ligne 1 et renvoie {nom_du_champ: numéro_de_colonne}.
 
     Lève ErreurStructureExcel si une colonne attendue est absente.
@@ -141,7 +141,7 @@ def lire_offres(fichier_excel: Path) -> LectureOffres:
     """Lit la feuille 1 et classe chaque ligne : offre valide, ID réservé ou erreur."""
     classeur, feuille = _ouvrir_feuille(fichier_excel, FEUILLE_OFFRES)
     try:
-        colonnes = _reperer_colonnes(feuille, COLONNES_OFFRES)
+        colonnes = reperer_colonnes(feuille, COLONNES_OFFRES)
         resultat = LectureOffres()
         ids_vus: dict[str, int] = {}
 
@@ -182,7 +182,7 @@ def lire_candidatures(fichier_excel: Path) -> LectureCandidatures:
     """Lit la feuille 2 « Suivi_Candidatures »."""
     classeur, feuille = _ouvrir_feuille(fichier_excel, FEUILLE_CANDIDATURES)
     try:
-        colonnes = _reperer_colonnes(feuille, COLONNES_CANDIDATURES)
+        colonnes = reperer_colonnes(feuille, COLONNES_CANDIDATURES)
         resultat = LectureCandidatures()
         for numero, donnees in _lire_lignes(feuille, colonnes):
             try:

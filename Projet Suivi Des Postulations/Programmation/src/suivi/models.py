@@ -130,7 +130,7 @@ class Candidature(BaseModel):
     chemin_pdf_cv: str | None = None
     chemin_pdf_lettre: str | None = None
     details_utiles: str | None = None
-    ligne_excel: int
+    ligne_excel: int | None = None  # None : candidature pas encore écrite dans Excel
 
     @field_validator("id", mode="before")
     @classmethod
