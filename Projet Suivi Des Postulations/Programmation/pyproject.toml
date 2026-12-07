@@ -1,0 +1,28 @@
+[project]
+name = "suivi"
+version = "0.1.0"
+description = "Générateur de CV et lettres de motivation + suivi Excel des candidatures"
+authors = [
+    { name = "Tom33-G", email = "tom.gral.gt@gmail.com" }
+]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "openpyxl>=3.1.5",
+    "pydantic>=2.14.4",
+]
+
+[project.scripts]
+suivi = "suivi.main:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

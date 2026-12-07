@@ -1,0 +1,34 @@
+"""Configuration centrale : tous les chemins et noms du projet, en un seul endroit.
+
+Pourquoi un fichier dédié ? Si un dossier ou une feuille change de nom, on ne
+modifie qu'ici, au lieu de chercher des chaînes de caractères dans tout le code.
+"""
+
+from pathlib import Path
+
+# --- Chemins -----------------------------------------------------------------
+# Ce fichier est dans Programmation/src/suivi/config.py.
+# .parents[0] = suivi/, [1] = src/, [2] = Programmation/, [3] = dossier du projet.
+DOSSIER_PROGRAMMATION = Path(__file__).resolve().parents[2]
+DOSSIER_PROJET = DOSSIER_PROGRAMMATION.parent
+
+FICHIER_EXCEL = DOSSIER_PROJET / "Suivi_CV.xlsx"
+DOSSIER_CV_PRINCIPAUX = DOSSIER_PROJET / "CV Principaux"
+DOSSIER_CV_GENERES = DOSSIER_PROJET / "Liste CV"
+DOSSIER_LETTRES_GENEREES = DOSSIER_PROJET / "Liste Lettres de motivations"
+
+# --- Feuilles Excel ------------------------------------------------------------
+FEUILLE_OFFRES = "Offres_A_Traiter"
+FEUILLE_CANDIDATURES = "Suivi_Candidatures"
+
+
+def excel_est_ouvert(fichier_excel: Path) -> bool:
+    """Indique si Excel a le classeur ouvert, grâce au fichier verrou qu'il crée.
+
+    Pour « Suivi_CV.xlsx », Excel crée « ~$Suivi_CV.xlsx » dans le même dossier.
+    Pour les noms longs, Office remplace plutôt les 2 premiers caractères
+    (« Lettre… » donne « ~$ttre… »). On teste donc les deux formes.
+    """
+    nom = fichier_excel.name
+    candidats = [f"~${nom}", f"~${nom[2:]}"]
+    return any(fichier_excel.with_name(c).exists() for c in candidats)
