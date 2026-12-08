@@ -15,6 +15,7 @@ DOSSIER_PROJET = DOSSIER_PROGRAMMATION.parent
 FICHIER_EXCEL = DOSSIER_PROJET / "Suivi_CV.xlsx"
 DOSSIER_CV_PRINCIPAUX = DOSSIER_PROJET / "CV Principaux"
 DOSSIER_CV_GENERES = DOSSIER_PROJET / "Liste CV"
+NOM_SOUS_DOSSIER_LATEX = "Sources LaTeX"  # les .tex, rangés à part pour ne garder que les PDF visibles
 DOSSIER_LETTRES_GENEREES = DOSSIER_PROJET / "Liste Lettres de motivations"
 DOSSIER_TEXTES_OFFRES = DOSSIER_PROJET / "Offres texte"  # un fichier CAND-XXX.txt par offre
 NOM_DOSSIER_SAUVEGARDES = "Sauvegardes Excel"  # créé à côté du classeur modifié

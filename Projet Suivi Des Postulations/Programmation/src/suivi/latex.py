@@ -4,6 +4,7 @@ Tectonic est un programme externe (installé avec Homebrew), pas une bibliothèq
 Python : on le lance comme dans le Terminal, grâce au module `subprocess`.
 """
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,57 @@ from pathlib import Path
 
 class ErreurCompilation(Exception):
     """La compilation LaTeX a échoué. Le message contient les erreurs de Tectonic."""
+
+
+# --- Du texte « simple » vers LaTeX -----------------------------------------------
+# Dans les données du CV, on écrit une syntaxe légère au lieu du LaTeX :
+#   **gras**   *italique*   1^{er} (exposant)   [texte](https://lien)
+# Tout le reste est « échappé » : & devient \&, % devient \%, etc.
+
+_CARACTERES_SPECIAUX = {
+    "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#",
+    "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
+    " ": r"\,",  # espace fine insécable (ex. « 300 000 »)
+}
+
+_SYNTAXE = re.compile(
+    r"\*\*(?P<gras>.+?)\*\*"
+    r"|\*(?P<italique>.+?)\*"
+    r"|\^\{(?P<exposant>[^}]*)\}"
+    r"|\[(?P<lien_texte>[^\]]+)\]\((?P<lien_url>[^)\s]+)\)"
+)
+
+
+def echapper_latex(texte: str) -> str:
+    """Rend un texte brut sûr pour LaTeX : « Analyse & BI » devient « Analyse \\& BI »."""
+    return "".join(_CARACTERES_SPECIAUX.get(c, c) for c in texte)
+
+
+def url_latex(url: str) -> str:
+    """Dans \\href{…}, seuls % et # posent problème."""
+    return url.replace("%", r"\%").replace("#", r"\#")
+
+
+def texte_vers_latex(texte: str) -> str:
+    """Convertit la syntaxe légère en LaTeX et échappe tout le reste.
+
+    « **+10%** de précision » donne « \\textbf{+10\\%} de précision ».
+    """
+    morceaux, position = [], 0
+    for trouve in _SYNTAXE.finditer(texte):
+        morceaux.append(echapper_latex(texte[position : trouve.start()]))  # texte normal avant
+        if trouve["gras"] is not None:
+            morceaux.append(rf"\textbf{{{texte_vers_latex(trouve['gras'])}}}")
+        elif trouve["italique"] is not None:
+            morceaux.append(rf"\textit{{{texte_vers_latex(trouve['italique'])}}}")
+        elif trouve["exposant"] is not None:
+            morceaux.append(rf"\textsuperscript{{{echapper_latex(trouve['exposant'])}}}")
+        else:
+            lien = url_latex(trouve["lien_url"])
+            morceaux.append(rf"\href{{{lien}}}{{{texte_vers_latex(trouve['lien_texte'])}}}")
+        position = trouve.end()
+    morceaux.append(echapper_latex(texte[position:]))  # texte normal après le dernier repère
+    return "".join(morceaux)
 
 
 def compiler_pdf(

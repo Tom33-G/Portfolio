@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import copy
 from datetime import datetime
 from pathlib import Path
 
@@ -170,6 +171,29 @@ def _ligne_vide(feuille: Worksheet, numero: int, colonnes: dict[str, int]) -> bo
     return all(v is None or (isinstance(v, str) and not v.strip()) for v in valeurs)
 
 
+# Colonnes affichées comme un lien cliquable : (adresse visée, texte affiché).
+COULEUR_LIEN = "0563C1"  # le bleu des liens Excel
+
+
+def _lien(champ: str, valeur: str) -> tuple[str, str]:
+    """Pour l'offre : le lien de l'offre. Pour un PDF : le DOSSIER qui le contient."""
+    if champ == "lien_offre":
+        cible = valeur if valeur.startswith("http") else Path(valeur).as_uri()
+        return cible, "Lien Candidature"
+    fichier = Path(valeur)
+    return fichier.parent.as_uri(), fichier.name  # ex. file:///…/Liste%20CV, « CAND-002_CV_LVMH.pdf »
+
+
+def _ecrire_lien(cellule, champ: str, valeur: str) -> None:
+    cible, texte = _lien(champ, valeur)
+    cellule.value = texte  # ce que tu vois
+    cellule.hyperlink = cible  # où mène le clic
+    police = copy(cellule.font)  # on garde ta police, on ajoute bleu + souligné
+    police.color = COULEUR_LIEN
+    police.underline = "single"
+    cellule.font = police
+
+
 def enregistrer_candidature(
     fichier_excel: Path,
     candidature: Candidature,
@@ -204,6 +228,9 @@ def enregistrer_candidature(
             if champ not in colonnes:  # ex. ligne_excel : pas une colonne Excel
                 continue
             cellule = feuille.cell(ligne, colonnes[champ])
+            if champ in ("lien_offre", "chemin_pdf_cv", "chemin_pdf_lettre"):
+                _ecrire_lien(cellule, champ, valeur)
+                continue
             cellule.value = valeur
             if champ.startswith("date_"):
                 cellule.number_format = "DD/MM/YYYY"  # affichage à la française

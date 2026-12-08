@@ -6,14 +6,17 @@ Commandes :
 - `candidature ID --poste … --entreprise …` : crée ou complète la ligne de la feuille 2 (étape 2b) ;
 - `recuperer ID` : affiche le texte de l'offre récupéré depuis son lien (étape 3a, sans rien enregistrer) ;
 - `textes` : prépare le texte de toutes les offres dans « Offres texte/ » (étape 3b) ;
-- `compiler FICHIER.tex` : compile un fichier LaTeX en PDF avec Tectonic (étape 4a).
+- `compiler FICHIER.tex` : compile un fichier LaTeX en PDF avec Tectonic (étape 4a) ;
+- `generer-cv FICHIER.json` : fabrique le .tex puis le PDF d'un CV à partir de ses données (étape 4b) ;
+- `extraire ID [--enregistrer]` : demande à Claude Haiku les infos de l'offre, les affiche
+  (étape 5a) et, avec --enregistrer, remplit les cases vides de la feuille 2 (étape 5b).
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from suivi.config import FICHIER_EXCEL, excel_est_ouvert
+from suivi.config import DOSSIER_CV_GENERES, FICHIER_EXCEL, excel_est_ouvert
 from suivi.excel_ecriture import (
     ExcelOuvertError,
     IdIntrouvableError,
@@ -22,10 +25,14 @@ from suivi.excel_ecriture import (
     mettre_a_jour_etat,
 )
 from suivi.excel_io import ErreurStructureExcel, lire_candidatures, lire_offres
+from pydantic import ValidationError
+
+from suivi.extraction import ErreurExtraction, extraire_infos, vers_candidature
+from suivi.cv import charger_cv, generer_cv, nom_fichier_cv
 from suivi.latex import ErreurCompilation, compiler_pdf
 from suivi.models import Candidature, EtatOffre
 from suivi.recuperation import RecuperationImpossible, normaliser_url, recuperer_texte
-from suivi.textes_offres import StatutTexte, preparer_textes
+from suivi.textes_offres import StatutTexte, chemin_texte, lire_texte, preparer_textes
 
 
 def _raccourcir(texte: str, largeur: int) -> str:
@@ -167,6 +174,66 @@ def commande_compiler(fichier_tex: Path, dossier_sortie: Path | None, ecraser: b
     return 0
 
 
+def commande_generer_cv(fichier_json: Path, args: argparse.Namespace) -> int:
+    """Données JSON → .tex (gabarit Jinja2) → PDF (Tectonic), rangé dans « Liste CV »."""
+    infos = (args.id, args.entreprise)
+    if any(infos) and not all(infos):
+        print("❌ --id et --entreprise vont ensemble : donne les deux.", file=sys.stderr)
+        return 2
+    try:
+        cv = charger_cv(fichier_json)
+    except ValidationError as erreur:
+        print(f"❌ {fichier_json.name} est mal formé :\n{erreur}", file=sys.stderr)
+        return 2
+
+    nom = nom_fichier_cv(*infos) if all(infos) else fichier_json.stem
+    dossier = (args.sortie or DOSSIER_CV_GENERES).resolve()
+    print(f"Génération de « {nom} »…")
+    pdf = generer_cv(cv, nom, dossier, args.ecraser)
+    print(f"✅ PDF   : {pdf}")
+    print(f"   LaTeX : {pdf.parent / 'Sources LaTeX' / pdf.with_suffix('.tex').name}")
+    print(f'   Pour l\'ouvrir : open "{pdf}"')
+    return 0
+
+
+def commande_extraire(fichier_excel: Path, id_offre: str, enregistrer: bool) -> int:
+    """Lit « Offres texte/<ID>.txt », l'envoie à Claude, affiche le résultat
+    et, si demandé, l'enregistre dans la feuille 2."""
+    id_offre = id_offre.strip().upper()
+    fichier = chemin_texte(id_offre)
+    texte = lire_texte(fichier)
+    if texte is None:
+        print(f"❌ texte absent ou trop court : {fichier}\n   Lance d'abord « uv run suivi textes ».",
+              file=sys.stderr)
+        return 2
+
+    if enregistrer:
+        # Vérifications AVANT l'appel à Claude : on ne paie pas pour rien.
+        offre = next((o for o in lire_offres(fichier_excel).offres if o.id == id_offre), None)
+        if offre is None:
+            raise IdIntrouvableError(f"« {id_offre} » absent de la feuille 1 : ajoute d'abord l'offre.")
+        if excel_est_ouvert(fichier_excel):
+            raise ExcelOuvertError("ferme Excel avant d'enregistrer (rien n'a été envoyé à Claude)")
+
+    print(f"Envoi de {id_offre} à Claude Haiku ({len(texte)} caractères)…")
+    infos = extraire_infos(texte)
+    for champ, valeur in infos.model_dump().items():
+        if isinstance(valeur, list):
+            valeur = ", ".join(valeur)
+        print(f"  {champ:<18} {valeur if valeur is not None else '—'}")
+    print(f"\n  Nom du futur CV : {nom_fichier_cv(id_offre, infos.entreprise_courte)}.pdf")
+
+    if enregistrer:
+        existante = next(
+            (c for c in lire_candidatures(fichier_excel).candidatures if c.id == id_offre), None
+        )
+        lien = str(offre.lien_offre) if offre.lien_offre else offre.fichier_texte
+        candidature = vers_candidature(id_offre, infos, lien, existante)
+        action, ligne = enregistrer_candidature(fichier_excel, candidature)
+        print(f"✅ {id_offre} : ligne {ligne} de la feuille 2 {action} (cases vides seulement)")
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="suivi", description="Suivi des candidatures")
     parser.add_argument(
@@ -198,6 +265,19 @@ def main() -> None:
     parser_compiler.add_argument(
         "--ecraser", action="store_true", help="remplacer le PDF s'il existe déjà"
     )
+    parser_gen = sous_commandes.add_parser("generer-cv", help="fabriquer le .tex et le PDF d'un CV")
+    parser_gen.add_argument("fichier", type=Path, help="données du CV, ex. « CV Data Analyst.json »")
+    parser_gen.add_argument("--id", help="ID de l'offre, ex. CAND-002")
+    parser_gen.add_argument("--entreprise", help='nom de l\'entreprise, ex. "ACME"')
+    parser_gen.add_argument("--sortie", type=Path, help="dossier du PDF (défaut : Liste CV)")
+    parser_gen.add_argument("--ecraser", action="store_true", help="remplacer le PDF s'il existe")
+    parser_extraire = sous_commandes.add_parser(
+        "extraire", help="extraire les infos d'une offre avec Claude Haiku"
+    )
+    parser_extraire.add_argument("id", help="ID de l'offre, ex. CAND-002")
+    parser_extraire.add_argument(
+        "--enregistrer", action="store_true", help="remplir les cases vides de la feuille 2"
+    )
     args = parser.parse_args()
 
     try:
@@ -213,9 +293,13 @@ def main() -> None:
             sys.exit(commande_textes(args.excel, args.id))
         if args.commande == "compiler":
             sys.exit(commande_compiler(args.fichier, args.sortie, args.ecraser))
+        if args.commande == "generer-cv":
+            sys.exit(commande_generer_cv(args.fichier, args))
+        if args.commande == "extraire":
+            sys.exit(commande_extraire(args.excel, args.id, args.enregistrer))
     except (
         FileNotFoundError, ErreurStructureExcel, ExcelOuvertError, IdIntrouvableError, ValueError,
-        ErreurCompilation,
+        ErreurCompilation, ErreurExtraction,
     ) as erreur:
         print(f"❌ {erreur}", file=sys.stderr)
         sys.exit(2)

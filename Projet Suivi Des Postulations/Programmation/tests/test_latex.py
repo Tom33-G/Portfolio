@@ -65,3 +65,24 @@ def test_erreur_latex_expliquee_et_aucun_pdf_cree(tmp_path):
 def test_fichier_introuvable(tmp_path):
     with pytest.raises(FileNotFoundError):
         compiler_pdf(tmp_path / "absent.tex")
+
+
+# --- texte_vers_latex : la syntaxe légère ----------------------------------------
+# (ces tests n'utilisent pas Tectonic, mais le skipif du fichier s'applique quand même)
+@pytest.mark.parametrize(
+    "texte, attendu",
+    [
+        ("Analyse & BI", r"Analyse \& BI"),
+        ("**+10%** de précision", r"\textbf{+10\%} de précision"),
+        ("*Environnement :* SQL", r"\textit{Environnement :} SQL"),
+        ("classé **1^{er} sur 32**", r"classé \textbf{1\textsuperscript{er} sur 32}"),
+        ("Code sur [GitHub](https://github.com/x).", r"Code sur \href{https://github.com/x}{GitHub}."),
+        ("**300 000 heures**", r"\textbf{300\,000 heures}"),
+        ("C# et 50_$ {x}", r"C\# et 50\_\$ \{x\}"),
+        ("L’Université : 1,5 M€", "L’Université : 1,5 M€"),  # Unicode gardé tel quel
+    ],
+)
+def test_texte_vers_latex(texte, attendu):
+    from suivi.latex import texte_vers_latex
+
+    assert texte_vers_latex(texte) == attendu

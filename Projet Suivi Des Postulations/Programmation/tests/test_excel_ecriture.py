@@ -169,3 +169,21 @@ def test_date_ecrite_au_format_francais(classeur, sauvegardes):
     cellule = load_workbook(classeur)["Suivi_Candidatures"]["B2"]
     assert cellule.number_format == "DD/MM/YYYY"
     assert lire_candidatures(classeur).candidatures[0].date_envoi == date(2026, 12, 7)
+
+
+def test_liens_cliquables_avec_texte_court(classeur, sauvegardes, tmp_path):
+    pdf = tmp_path / "Liste CV" / "CAND-001_CV_ACME.pdf"
+    _, ligne = enregistrer_candidature(
+        classeur,
+        Candidature(id="CAND-001", lien_offre="https://exemple.fr/offre/1", chemin_pdf_cv=str(pdf)),
+        sauvegardes,
+    )
+    feuille = load_workbook(classeur)["Suivi_Candidatures"]
+    entetes = {c.value: c.column for c in feuille[1]}
+    lien = feuille.cell(ligne, entetes["Lien offre"])
+    cv = feuille.cell(ligne, entetes["Chemin PDF CV"])
+    assert (lien.value, lien.hyperlink.target) == ("Lien Candidature", "https://exemple.fr/offre/1")
+    assert cv.value == "CAND-001_CV_ACME.pdf"  # on voit le nom du fichier…
+    assert cv.hyperlink.target == (tmp_path / "Liste CV").as_uri()  # …le clic ouvre le dossier
+    # À la relecture, le programme retrouve bien l'adresse (pas « Lien Candidature »).
+    assert lire_candidatures(classeur).candidatures[0].lien_offre == "https://exemple.fr/offre/1"
