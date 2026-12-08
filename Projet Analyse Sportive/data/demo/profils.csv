@@ -1,0 +1,9 @@
+athlete_id,age,specialite,objectif,antecedents,source
+2,20,semi-marathon,revenir après une coupure,tendinopathie d'Achille,synthetique
+20,26,marathon,battre son record,périostite tibiale,synthetique
+22,22,800 m,revenir après une coupure,lésion au mollet,synthetique
+23,31,semi-marathon,finir la saison sans blessure,lésion au mollet,synthetique
+27,27,800 m,finir la saison sans blessure,tendinopathie d'Achille,synthetique
+32,27,5000 m,battre son record,lésion au mollet,synthetique
+41,32,10 000 m,revenir après une coupure,lésion au mollet,synthetique
+43,28,5000 m,revenir après une coupure,aucun,synthetique

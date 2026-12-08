@@ -1,0 +1,9 @@
+[server]
+# Accessible depuis cette machine uniquement (Docker redéfinit cette valeur).
+address = "localhost"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#1f6feb"

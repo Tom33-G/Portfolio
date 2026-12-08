@@ -3,7 +3,10 @@
 Commandes :
 - `lister` : lit l'Excel sans jamais le modifier (étape 1) ;
 - `etat ID ETAT` : change l'état d'une offre dans la feuille 1 (étape 2a) ;
-- `candidature ID --poste … --entreprise …` : crée ou complète la ligne de la feuille 2 (étape 2b).
+- `candidature ID --poste … --entreprise …` : crée ou complète la ligne de la feuille 2 (étape 2b) ;
+- `recuperer ID` : affiche le texte de l'offre récupéré depuis son lien (étape 3a, sans rien enregistrer) ;
+- `textes` : prépare le texte de toutes les offres dans « Offres texte/ » (étape 3b) ;
+- `compiler FICHIER.tex` : compile un fichier LaTeX en PDF avec Tectonic (étape 4a).
 """
 
 import argparse
@@ -19,7 +22,10 @@ from suivi.excel_ecriture import (
     mettre_a_jour_etat,
 )
 from suivi.excel_io import ErreurStructureExcel, lire_candidatures, lire_offres
+from suivi.latex import ErreurCompilation, compiler_pdf
 from suivi.models import Candidature, EtatOffre
+from suivi.recuperation import RecuperationImpossible, normaliser_url, recuperer_texte
+from suivi.textes_offres import StatutTexte, preparer_textes
 
 
 def _raccourcir(texte: str, largeur: int) -> str:
@@ -104,6 +110,63 @@ def commande_candidature(fichier_excel: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def commande_recuperer(fichier_excel: Path, id_offre: str) -> int:
+    """Récupère et affiche le début du texte d'une offre. N'écrit rien."""
+    offres = {o.id: o for o in lire_offres(fichier_excel).offres}
+    offre = offres.get(id_offre.strip().upper())
+    if offre is None or offre.lien_offre is None:
+        raise IdIntrouvableError(f"« {id_offre} » : pas d'offre avec un lien dans la feuille 1")
+
+    url = normaliser_url(str(offre.lien_offre))
+    print(f"Lien utilisé : {url}\n")
+    try:
+        texte = recuperer_texte(url)
+    except RecuperationImpossible as raison:
+        print(f"📄 Récupération impossible : {raison}")
+        print("   → il faudra fournir le texte de l'offre dans un fichier (étape 3b).")
+        return 1
+
+    print(texte[:1500])
+    if len(texte) > 1500:
+        print("[…]")
+    print(f"\n✅ {len(texte)} caractères récupérés.")
+    return 0
+
+
+def commande_textes(fichier_excel: Path, id_offre: str | None) -> int:
+    """Prépare le texte des offres, puis met à jour l'Excel. Renvoie 1 s'il reste des textes à fournir."""
+    offres = lire_offres(fichier_excel).offres
+    if id_offre:
+        offres = [o for o in offres if o.id == id_offre.strip().upper()]
+        if not offres:
+            raise IdIntrouvableError(f"« {id_offre} » : pas d'offre valide dans la feuille 1")
+
+    print("Préparation des textes (pause de 2 s entre deux téléchargements)…\n")
+    resultats = preparer_textes(offres, fichier_excel)
+
+    icones = {StatutTexte.DISPONIBLE: "📂", StatutTexte.TELECHARGE: "✅", StatutTexte.A_FOURNIR: "📄"}
+    for r in resultats:
+        print(f"{icones[r.statut]} {r.id} : {r.statut.value}" + (f" ({r.raison})" if r.raison else ""))
+
+    a_fournir = [r for r in resultats if r.statut is StatutTexte.A_FOURNIR]
+    print(f"\n{len(resultats) - len(a_fournir)} texte(s) prêt(s), {len(a_fournir)} à fournir.")
+    if a_fournir:
+        print("\nPour chaque 📄 : ouvre le fichier, colle le texte de l'offre sous les lignes #,")
+        print("enregistre, puis relance « uv run suivi textes ». Pour ouvrir le premier :")
+        print(f'  open -e "{a_fournir[0].chemin}"')
+        return 1
+    return 0
+
+
+def commande_compiler(fichier_tex: Path, dossier_sortie: Path | None, ecraser: bool) -> int:
+    """Compile un .tex en PDF et affiche le chemin du PDF."""
+    print(f"Compilation de {fichier_tex.name}…")
+    pdf = compiler_pdf(fichier_tex.resolve(), dossier_sortie, ecraser)
+    print(f"✅ PDF créé : {pdf}")
+    print(f'   Pour l\'ouvrir : open "{pdf}"')
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="suivi", description="Suivi des candidatures")
     parser.add_argument(
@@ -121,6 +184,20 @@ def main() -> None:
     parser_cand.add_argument("id", help="ID de l'offre, ex. CAND-001")
     for option in ("poste", "entreprise", "lieu", "salaire", "application", "details"):
         parser_cand.add_argument(f"--{option}", help="texte à écrire (facultatif)")
+    parser_recup = sous_commandes.add_parser(
+        "recuperer", help="afficher le texte d'une offre récupéré depuis son lien"
+    )
+    parser_recup.add_argument("id", help="ID de l'offre, ex. CAND-002")
+    parser_textes = sous_commandes.add_parser(
+        "textes", help="préparer le texte des offres dans « Offres texte/ » et mettre à jour l'Excel"
+    )
+    parser_textes.add_argument("--id", help="ne traiter qu'une offre, ex. CAND-002")
+    parser_compiler = sous_commandes.add_parser("compiler", help="compiler un fichier .tex en PDF")
+    parser_compiler.add_argument("fichier", type=Path, help="chemin du fichier .tex")
+    parser_compiler.add_argument("--sortie", type=Path, help="dossier du PDF (défaut : celui du .tex)")
+    parser_compiler.add_argument(
+        "--ecraser", action="store_true", help="remplacer le PDF s'il existe déjà"
+    )
     args = parser.parse_args()
 
     try:
@@ -130,8 +207,15 @@ def main() -> None:
             sys.exit(commande_etat(args.excel, args.id, args.etat))
         if args.commande == "candidature":
             sys.exit(commande_candidature(args.excel, args))
+        if args.commande == "recuperer":
+            sys.exit(commande_recuperer(args.excel, args.id))
+        if args.commande == "textes":
+            sys.exit(commande_textes(args.excel, args.id))
+        if args.commande == "compiler":
+            sys.exit(commande_compiler(args.fichier, args.sortie, args.ecraser))
     except (
         FileNotFoundError, ErreurStructureExcel, ExcelOuvertError, IdIntrouvableError, ValueError,
+        ErreurCompilation,
     ) as erreur:
         print(f"❌ {erreur}", file=sys.stderr)
         sys.exit(2)

@@ -1,6 +1,8 @@
 """Tests de l'écriture sûre, sur des classeurs factices dans un dossier temporaire."""
 
-from datetime import date
+import os
+import time
+from datetime import date, datetime
 
 import pytest
 from openpyxl import Workbook, load_workbook
@@ -12,6 +14,7 @@ from suivi.excel_ecriture import (
     classeur_en_ecriture,
     enregistrer_candidature,
     mettre_a_jour_etat,
+    nom_sauvegarde,
     sauvegarder,
 )
 from suivi.excel_io import lire_candidatures, lire_offres
@@ -67,15 +70,36 @@ def test_formule_et_liste_deroulante_conservees(classeur, sauvegardes):
 def test_sauvegarde_creee_avec_le_contenu_d_avant(classeur, sauvegardes):
     mettre_a_jour_etat(classeur, "CAND-001", EtatOffre.CV_CREE, sauvegardes)
 
-    copies = list(sauvegardes.glob("Suivi_CV_*.xlsx"))
+    copies = list(sauvegardes.glob("CV *.xlsx"))
     assert len(copies) == 1
     assert lire_offres(copies[0]).offres[0].etat is EtatOffre.A_TRAITER  # l'ancienne version
 
 
-def test_seules_les_10_dernieres_sauvegardes_gardees(classeur, sauvegardes):
-    for _ in range(13):
+def test_nom_de_la_sauvegarde():
+    assert nom_sauvegarde(datetime(2026, 12, 7, 9, 45)) == "CV 2026 - 07-12 - 09h.xlsx"
+
+
+def test_meme_heure_la_sauvegarde_est_remplacee(classeur, sauvegardes):
+    for _ in range(3):
         sauvegarder(classeur, sauvegardes)
-    assert len(list(sauvegardes.glob("Suivi_CV_*.xlsx"))) == 10
+    assert len(list(sauvegardes.glob("CV *.xlsx"))) == 1
+
+
+def test_seules_les_10_plus_recentes_gardees(classeur, sauvegardes):
+    # 12 anciennes sauvegardes, d'il y a 12 heures à il y a 1 heure
+    sauvegardes.mkdir()
+    maintenant = time.time()
+    for heures in range(12, 0, -1):
+        ancienne = sauvegardes / f"CV 2026 - 01-01 - {heures:02d}h.xlsx"
+        ancienne.touch()
+        os.utime(ancienne, (maintenant - heures * 3600,) * 2)  # change sa date de modification
+
+    nouvelle = sauvegarder(classeur, sauvegardes)
+
+    restantes = {p.name for p in sauvegardes.glob("CV *.xlsx")}
+    assert len(restantes) == 10
+    assert nouvelle.name in restantes
+    assert "CV 2026 - 01-01 - 12h.xlsx" not in restantes  # la plus vieille est supprimée
 
 
 def test_refus_si_excel_ouvert(classeur, sauvegardes):

@@ -1,0 +1,26 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Secrets : ne JAMAIS commiter la clé API
+.env
+.streamlit/secrets.toml
+
+# Fichiers régénérables par `python -m src.ingestion` et par l'application
+data/*.duckdb
+data/*.duckdb.*
+data/*.tmp
+data/chroma/
+
+# Les CSV de « Fichier Brute/ » (28 Mo) et data/demo/ restent versionnés :
+# ils suffisent à reconstruire tout le reste.
+
+# Système / éditeurs
+.DS_Store
+*.DS_Store
+.vscode/
+.idea/

@@ -42,17 +42,26 @@ def dossier_sauvegardes_de(fichier_excel: Path) -> Path:
     return fichier_excel.parent / NOM_DOSSIER_SAUVEGARDES
 
 
+def nom_sauvegarde(moment: datetime) -> str:
+    """« CV 2026 - 07-12 - 10h.xlsx » (le « / » est interdit dans un nom de fichier)."""
+    return f"CV {moment:%Y} - {moment:%d-%m} - {moment:%H}h.xlsx"
+
+
 def sauvegarder(fichier_excel: Path, dossier: Path | None = None) -> Path:
-    """Copie le classeur dans `dossier` avec la date et l'heure, puis supprime les plus vieilles copies."""
+    """Copie le classeur dans `dossier`, puis supprime les plus vieilles copies.
+
+    Une copie par heure : dans la même heure, la nouvelle copie remplace l'ancienne.
+    """
     dossier = dossier or dossier_sauvegardes_de(fichier_excel)
     dossier.mkdir(parents=True, exist_ok=True)
-    horodatage = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
-    copie = dossier / f"{fichier_excel.stem}_{horodatage}{fichier_excel.suffix}"
-    shutil.copy2(fichier_excel, copie)  # copy2 garde aussi la date de modification
+    copie = dossier / nom_sauvegarde(datetime.now())
+    # shutil.copy (et non copy2) : la copie prend la date de MAINTENANT, utilisée pour le tri.
+    shutil.copy(fichier_excel, copie)
 
-    # Le nom commence par la date : l'ordre alphabétique est donc l'ordre chronologique.
-    copies = sorted(dossier.glob(f"{fichier_excel.stem}_*{fichier_excel.suffix}"))
-    for ancienne in copies[:-NB_SAUVEGARDES_GARDEES]:
+    # Tri par date de modification, de la plus récente à la plus ancienne.
+    # (Le nom ne suffit pas : « 07-12 » avant « 08-11 » n'est pas l'ordre chronologique.)
+    copies = sorted(dossier.glob("CV * - *h.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for ancienne in copies[NB_SAUVEGARDES_GARDEES:]:
         ancienne.unlink()
     return copie
 
@@ -91,6 +100,42 @@ def classeur_en_ecriture(
         classeur.close()
 
 
+def mettre_a_jour_offres(
+    fichier_excel: Path,
+    modifications: dict[str, dict[str, str]],
+    dossier_sauvegardes: Path | None = None,
+) -> dict[str, dict[str, object]]:
+    """Modifie plusieurs offres de la feuille 1 en UNE seule écriture (donc une seule sauvegarde).
+
+    `modifications` : {ID : {champ : nouvelle valeur}}, par exemple
+        {"CAND-001": {"etat": "cv créé"}, "CAND-002": {"fichier_texte": "/…/CAND-002.txt"}}
+    Renvoie les anciennes valeurs, sous la même forme.
+    Si un ID est introuvable, rien n'est enregistré.
+    """
+    a_faire = {id_offre.strip().upper(): champs for id_offre, champs in modifications.items()}
+    anciennes: dict[str, dict[str, object]] = {}
+
+    with classeur_en_ecriture(fichier_excel, dossier_sauvegardes) as classeur:
+        feuille = classeur[FEUILLE_OFFRES]
+        colonnes = reperer_colonnes(feuille, COLONNES_OFFRES)
+
+        for numero in range(2, feuille.max_row + 1):
+            id_ligne = str(feuille.cell(numero, colonnes["id"]).value or "").strip().upper()
+            if id_ligne in a_faire and id_ligne not in anciennes:
+                anciennes[id_ligne] = {}
+                for champ, valeur in a_faire[id_ligne].items():
+                    cellule = feuille.cell(numero, colonnes[champ])
+                    anciennes[id_ligne][champ] = cellule.value
+                    cellule.value = valeur
+
+        manquants = sorted(a_faire.keys() - anciennes.keys())
+        if manquants:  # erreur levée DANS le `with` : rien n'est enregistré
+            raise IdIntrouvableError(
+                f"ID absent(s) de la feuille « {FEUILLE_OFFRES} » : {', '.join(manquants)}"
+            )
+    return anciennes
+
+
 def mettre_a_jour_etat(
     fichier_excel: Path,
     id_offre: str,
@@ -101,21 +146,11 @@ def mettre_a_jour_etat(
 
     Renvoie l'ancien état, pour pouvoir l'afficher.
     """
-    id_cherche = id_offre.strip().upper()
-    with classeur_en_ecriture(fichier_excel, dossier_sauvegardes) as classeur:
-        feuille = classeur[FEUILLE_OFFRES]
-        colonnes = reperer_colonnes(feuille, COLONNES_OFFRES)
-
-        for numero in range(2, feuille.max_row + 1):
-            valeur_id = feuille.cell(numero, colonnes["id"]).value
-            if str(valeur_id or "").strip().upper() == id_cherche:
-                cellule_etat = feuille.cell(numero, colonnes["etat"])
-                ancien = cellule_etat.value
-                # .value : le texte exact de ta liste déroulante (ex. « cv créé »).
-                cellule_etat.value = nouvel_etat.value
-                return ancien
-
-        raise IdIntrouvableError(f"ID « {id_offre} » absent de la feuille « {FEUILLE_OFFRES} »")
+    # .value : le texte exact de ta liste déroulante (ex. « cv créé »).
+    anciennes = mettre_a_jour_offres(
+        fichier_excel, {id_offre: {"etat": nouvel_etat.value}}, dossier_sauvegardes
+    )
+    return anciennes[id_offre.strip().upper()]["etat"]
 
 
 # Anciens en-têtes à renommer dans la feuille 2 : {ancien (normalisé) : nouveau}.
