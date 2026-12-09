@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -26,7 +28,7 @@ from suivi.config import (
     NB_SAUVEGARDES_GARDEES,
     excel_est_ouvert,
 )
-from suivi.excel_io import COLONNES_CANDIDATURES, COLONNES_OFFRES, reperer_colonnes
+from suivi.excel_io import COLONNES_CANDIDATURES, COLONNES_OFFRES, lire_offres, reperer_colonnes
 from suivi.models import Candidature, EtatOffre, normaliser_texte
 
 
@@ -155,7 +157,12 @@ def mettre_a_jour_etat(
 
 
 # Anciens en-têtes à renommer dans la feuille 2 : {ancien (normalisé) : nouveau}.
-RENOMMAGES_CANDIDATURES = {"resume de l'offre": "Détails utiles"}
+RENOMMAGES_CANDIDATURES = {
+    "resume de l'offre": "Détails utiles",
+    "chemin pdf cv": "CV PDF",
+    "chemin pdf lettre": "Lettre PDF",
+}
+ENTETE_REPONSE = "Réponse entreprise"
 
 
 def _renommer_entetes(feuille: Worksheet) -> None:
@@ -164,6 +171,41 @@ def _renommer_entetes(feuille: Worksheet) -> None:
         texte = normaliser_texte(str(cellule.value or "").replace("’", "'"))
         if texte in RENOMMAGES_CANDIDATURES:
             cellule.value = RENOMMAGES_CANDIDATURES[texte]
+
+
+def _ajouter_colonne_reponse(feuille: Worksheet) -> None:
+    """Ajoute « Réponse entreprise » (liste oui/non) juste avant « Détails utiles ».
+    Sans effet si la colonne existe déjà.
+
+    On décale les colonnes à la main : `insert_cols` d'openpyxl laisse les liens,
+    les largeurs et le filtre à l'ancienne place."""
+    entetes = {normaliser_texte(str(c.value or "")): c.column for c in feuille[1]}
+    if normaliser_texte(ENTETE_REPONSE) in entetes:
+        return
+    nouvelle = entetes.get("details utiles", feuille.max_column + 1)
+
+    # 1. Décaler d'une colonne vers la droite, en partant de la dernière.
+    for col in range(feuille.max_column, nouvelle - 1, -1):
+        lettre, suivante = get_column_letter(col), get_column_letter(col + 1)
+        feuille.column_dimensions[suivante].width = feuille.column_dimensions[lettre].width
+        for ligne in range(1, feuille.max_row + 1):
+            avant, apres = feuille.cell(ligne, col), feuille.cell(ligne, col + 1)
+            apres.value, apres._style = avant.value, copy(avant._style)
+            apres.hyperlink = avant.hyperlink.target if avant.hyperlink else None
+            avant.value, avant.hyperlink = None, None
+
+    # 2. La nouvelle colonne : en-tête, largeur, liste déroulante.
+    lettre = get_column_letter(nouvelle)
+    feuille.cell(1, nouvelle).value = ENTETE_REPONSE
+    feuille.column_dimensions[lettre].width = 20
+    liste = DataValidation(type="list", formula1='"oui,non"', allow_blank=True)
+    liste.add(f"{lettre}2:{lettre}1000")
+    feuille.add_data_validation(liste)
+
+    # 3. Le filtre (ex. A1:L1) s'étend à la nouvelle dernière colonne.
+    if feuille.auto_filter.ref:
+        debut = feuille.auto_filter.ref.split(":")[0]
+        feuille.auto_filter.ref = f"{debut}:{get_column_letter(feuille.max_column)}1"
 
 
 def _ligne_vide(feuille: Worksheet, numero: int, colonnes: dict[str, int]) -> bool:
@@ -176,12 +218,12 @@ COULEUR_LIEN = "0563C1"  # le bleu des liens Excel
 
 
 def _lien(champ: str, valeur: str) -> tuple[str, str]:
-    """Pour l'offre : le lien de l'offre. Pour un PDF : le DOSSIER qui le contient."""
+    """Pour l'offre : le lien de l'offre. Pour un PDF : le PDF lui-même."""
     if champ == "lien_offre":
         cible = valeur if valeur.startswith("http") else Path(valeur).as_uri()
         return cible, "Lien Candidature"
     fichier = Path(valeur)
-    return fichier.parent.as_uri(), fichier.name  # ex. file:///…/Liste%20CV, « CAND-002_CV_LVMH.pdf »
+    return fichier.as_uri(), fichier.name  # on voit « CAND-002_CV_LVMH.pdf », le clic l'ouvre
 
 
 def _ecrire_lien(cellule, champ: str, valeur: str) -> None:
@@ -208,6 +250,7 @@ def enregistrer_candidature(
     with classeur_en_ecriture(fichier_excel, dossier_sauvegardes) as classeur:
         feuille = classeur[FEUILLE_CANDIDATURES]
         _renommer_entetes(feuille)
+        _ajouter_colonne_reponse(feuille)
         colonnes = reperer_colonnes(feuille, COLONNES_CANDIDATURES)
 
         # 1. Chercher une ligne avec le même ID ; sinon, la première ligne vide.
@@ -236,3 +279,18 @@ def enregistrer_candidature(
                 cellule.number_format = "DD/MM/YYYY"  # affichage à la française
 
         return action, ligne
+
+
+def enregistrer_cv_cree(
+    fichier_excel: Path, candidature: Candidature, dossier_sauvegardes: Path | None = None
+) -> int:
+    """Étape 6b : un CV vient d'être créé.
+    1. feuille 2 : la candidature (date d'envoi, chemin du CV, infos de l'offre) ;
+    2. feuille 1 : l'état passe à « cv créé » (seulement si l'étape 1 a réussi).
+    Renvoie le numéro de ligne de la feuille 2."""
+    # On vérifie l'ID AVANT d'écrire : sinon la feuille 2 serait remplie pour rien.
+    if candidature.id not in {o.id for o in lire_offres(fichier_excel).offres}:
+        raise IdIntrouvableError(f"« {candidature.id} » absent de la feuille 1")
+    _, ligne = enregistrer_candidature(fichier_excel, candidature, dossier_sauvegardes)
+    mettre_a_jour_etat(fichier_excel, candidature.id, EtatOffre.CV_CREE, dossier_sauvegardes)
+    return ligne

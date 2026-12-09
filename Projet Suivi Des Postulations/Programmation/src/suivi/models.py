@@ -10,6 +10,8 @@ import unicodedata
 from datetime import date
 from enum import StrEnum
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, HttpUrl, field_validator, model_validator
 
 # Format attendu des ID : « CAND- » suivi d'au moins 3 chiffres (CAND-001, CAND-1234).
@@ -129,6 +131,7 @@ class Candidature(BaseModel):
     lien_offre: str | None = None  # texte libre : URL ou chemin d'un fichier texte
     chemin_pdf_cv: str | None = None
     chemin_pdf_lettre: str | None = None
+    reponse_entreprise: Literal["oui", "non"] | None = None  # liste déroulante dans Excel
     details_utiles: str | None = None
     ligne_excel: int | None = None  # None : candidature pas encore écrite dans Excel
 
@@ -140,12 +143,18 @@ class Candidature(BaseModel):
     @field_validator(
         "date_envoi", "date_relance", "application", "intitule_poste", "entreprise",
         "lieu", "salaire", "lien_offre", "chemin_pdf_cv", "chemin_pdf_lettre",
-        "details_utiles",
+        "reponse_entreprise", "details_utiles",
         mode="before",
     )
     @classmethod
     def _cellule_vide(cls, valeur: object) -> object:
         return _vide_vers_none(valeur)
+
+    @field_validator("reponse_entreprise", mode="before")
+    @classmethod
+    def _oui_non(cls, valeur: object) -> object:
+        """« Oui », « NON » ou « oui  » sont acceptés : on les met en minuscules."""
+        return valeur.strip().lower() if isinstance(valeur, str) else valeur
 
     @field_validator("salaire", mode="before")
     @classmethod

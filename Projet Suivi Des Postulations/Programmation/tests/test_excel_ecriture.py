@@ -13,6 +13,7 @@ from suivi.excel_ecriture import (
     IdIntrouvableError,
     classeur_en_ecriture,
     enregistrer_candidature,
+    enregistrer_cv_cree,
     mettre_a_jour_etat,
     nom_sauvegarde,
     sauvegarder,
@@ -181,9 +182,50 @@ def test_liens_cliquables_avec_texte_court(classeur, sauvegardes, tmp_path):
     feuille = load_workbook(classeur)["Suivi_Candidatures"]
     entetes = {c.value: c.column for c in feuille[1]}
     lien = feuille.cell(ligne, entetes["Lien offre"])
-    cv = feuille.cell(ligne, entetes["Chemin PDF CV"])
+    cv = feuille.cell(ligne, entetes["CV PDF"])  # ancien nom « Chemin PDF CV » renommé
     assert (lien.value, lien.hyperlink.target) == ("Lien Candidature", "https://exemple.fr/offre/1")
     assert cv.value == "CAND-001_CV_ACME.pdf"  # on voit le nom du fichier…
-    assert cv.hyperlink.target == (tmp_path / "Liste CV").as_uri()  # …le clic ouvre le dossier
+    assert cv.hyperlink.target == pdf.as_uri()  # …le clic ouvre le PDF
     # À la relecture, le programme retrouve bien l'adresse (pas « Lien Candidature »).
     assert lire_candidatures(classeur).candidatures[0].lien_offre == "https://exemple.fr/offre/1"
+
+
+def test_cv_cree_remplit_les_deux_feuilles(classeur, sauvegardes, tmp_path):
+    pdf = tmp_path / "Liste CV" / "CAND-002_CV_ACME.pdf"
+    candidature = Candidature(id="CAND-002", date_envoi=date(2026, 12, 9), chemin_pdf_cv=str(pdf))
+    ligne = enregistrer_cv_cree(classeur, candidature, sauvegardes)
+
+    assert ligne == 2
+    c = lire_candidatures(classeur).candidatures[0]
+    assert c.date_envoi == date(2026, 12, 9)
+    assert c.chemin_pdf_cv == pdf.as_uri()  # lien vers le PDF
+    etats = {o.id: o.etat for o in lire_offres(classeur).offres}
+    assert etats == {"CAND-001": EtatOffre.A_TRAITER, "CAND-002": EtatOffre.CV_CREE}
+
+
+def test_cv_cree_id_inconnu_feuille_1_inchangee(classeur, sauvegardes):
+    with pytest.raises(IdIntrouvableError):
+        enregistrer_cv_cree(classeur, Candidature(id="CAND-999"), sauvegardes)
+    assert all(o.etat == EtatOffre.A_TRAITER for o in lire_offres(classeur).offres)
+    assert lire_candidatures(classeur).candidatures == []  # feuille 2 non plus
+
+
+def test_colonne_reponse_ajoutee_avant_details(classeur, sauvegardes):
+    enregistrer_candidature(
+        classeur, Candidature(id="CAND-001", details_utiles="ma note", lien_offre="https://x.fr"),
+        sauvegardes,
+    )
+    feuille = load_workbook(classeur)["Suivi_Candidatures"]
+    entetes = [c.value for c in feuille[1]]
+    assert entetes[-3:] == ["Lettre PDF", "Réponse entreprise", "Détails utiles"]
+    assert feuille["M2"].value == "ma note"  # « Détails utiles » décalée d'une colonne, avec son contenu
+    assert feuille["I2"].hyperlink.target == "https://x.fr"  # les liens n'ont pas bougé
+    assert any("L2" in str(v.sqref) for v in feuille.data_validations.dataValidation)  # liste oui/non
+
+
+def test_colonne_reponse_ajoutee_une_seule_fois(classeur, sauvegardes):
+    enregistrer_candidature(classeur, Candidature(id="CAND-001"), sauvegardes)
+    enregistrer_candidature(classeur, Candidature(id="CAND-002", reponse_entreprise="Oui"), sauvegardes)
+    feuille = load_workbook(classeur)["Suivi_Candidatures"]
+    assert [c.value for c in feuille[1]].count("Réponse entreprise") == 1
+    assert lire_candidatures(classeur).candidatures[1].reponse_entreprise == "oui"

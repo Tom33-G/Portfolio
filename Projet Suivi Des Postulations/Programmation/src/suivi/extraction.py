@@ -53,21 +53,23 @@ def creer_client() -> anthropic.Anthropic:
         raise ErreurExtraction("clé absente : remplis ANTHROPIC_API_KEY dans Programmation/.env") from erreur
 
 
-def extraire_infos(texte_offre: str, client: anthropic.Anthropic | None = None) -> InfosOffre:
-    """Envoie l'offre à Claude Haiku et renvoie les informations validées.
+def demander_a_claude(consignes: str, contenu: str, format_reponse, client=None,
+                      max_tokens: int = MAX_TOKENS):
+    """Envoie `contenu` à Claude Haiku et renvoie sa réponse au format Pydantic demandé.
 
+    Fonction commune aux étapes 5 (extraction) et 6 (adaptation du CV).
     `client` permet aux tests de passer un faux client (aucun appel réseau, aucun coût).
     """
     client = client or creer_client()
     try:
         reponse = client.messages.parse(
             model=MODELE,
-            max_tokens=MAX_TOKENS,
-            system=CONSIGNES,
-            messages=[{"role": "user", "content": texte_offre}],
+            max_tokens=max_tokens,
+            system=consignes,
+            messages=[{"role": "user", "content": contenu}],
             thinking={"type": "disabled"},  # pas de réflexion : tâche simple, moins de tokens
             output_config={"effort": "low"},  # effort minimal, pour la même raison
-            output_format=InfosOffre,  # la réponse doit suivre ce modèle Pydantic
+            output_format=format_reponse,  # la réponse doit suivre ce modèle Pydantic
         )
     # De la plus précise à la plus générale : la première qui correspond est utilisée.
     except anthropic.AuthenticationError as erreur:
@@ -86,6 +88,11 @@ def extraire_infos(texte_offre: str, client: anthropic.Anthropic | None = None) 
     if reponse.parsed_output is None:
         raise ErreurExtraction("réponse vide ou illisible")
     return reponse.parsed_output
+
+
+def extraire_infos(texte_offre: str, client: anthropic.Anthropic | None = None) -> InfosOffre:
+    """Envoie l'offre à Claude Haiku et renvoie les informations validées."""
+    return demander_a_claude(CONSIGNES, texte_offre, InfosOffre, client)
 
 
 # --- Étape 5b : des infos extraites vers une ligne de la feuille 2 ----------------------

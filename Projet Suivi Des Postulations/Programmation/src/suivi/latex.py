@@ -17,7 +17,7 @@ class ErreurCompilation(Exception):
 
 # --- Du texte « simple » vers LaTeX -----------------------------------------------
 # Dans les données du CV, on écrit une syntaxe légère au lieu du LaTeX :
-#   **gras**   *italique*   1^{er} (exposant)   [texte](https://lien)
+#   **gras**   *italique*   __souligné__   1^{er} (exposant)   [texte](https://lien)
 # Tout le reste est « échappé » : & devient \&, % devient \%, etc.
 
 _CARACTERES_SPECIAUX = {
@@ -28,6 +28,7 @@ _CARACTERES_SPECIAUX = {
 
 _SYNTAXE = re.compile(
     r"\*\*(?P<gras>.+?)\*\*"
+    r"|__(?P<souligne>.+?)__"
     r"|\*(?P<italique>.+?)\*"
     r"|\^\{(?P<exposant>[^}]*)\}"
     r"|\[(?P<lien_texte>[^\]]+)\]\((?P<lien_url>[^)\s]+)\)"
@@ -54,6 +55,8 @@ def texte_vers_latex(texte: str) -> str:
         morceaux.append(echapper_latex(texte[position : trouve.start()]))  # texte normal avant
         if trouve["gras"] is not None:
             morceaux.append(rf"\textbf{{{texte_vers_latex(trouve['gras'])}}}")
+        elif trouve["souligne"] is not None:
+            morceaux.append(rf"\underline{{{texte_vers_latex(trouve['souligne'])}}}")
         elif trouve["italique"] is not None:
             morceaux.append(rf"\textit{{{texte_vers_latex(trouve['italique'])}}}")
         elif trouve["exposant"] is not None:

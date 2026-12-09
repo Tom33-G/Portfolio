@@ -78,6 +78,8 @@ def test_fichier_introuvable(tmp_path):
         ("classé **1^{er} sur 32**", r"classé \textbf{1\textsuperscript{er} sur 32}"),
         ("Code sur [GitHub](https://github.com/x).", r"Code sur \href{https://github.com/x}{GitHub}."),
         ("**300 000 heures**", r"\textbf{300\,000 heures}"),
+        ("[__GitHub__](https://github.com/x)", r"\href{https://github.com/x}{\underline{GitHub}}"),
+        ("mon_fichier_v2", r"mon\_fichier\_v2"),  # un seul _ : pas de soulignement
         ("C# et 50_$ {x}", r"C\# et 50\_\$ \{x\}"),
         ("L’Université : 1,5 M€", "L’Université : 1,5 M€"),  # Unicode gardé tel quel
     ],

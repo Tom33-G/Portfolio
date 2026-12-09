@@ -9,11 +9,14 @@ Commandes :
 - `compiler FICHIER.tex` : compile un fichier LaTeX en PDF avec Tectonic (étape 4a) ;
 - `generer-cv FICHIER.json` : fabrique le .tex puis le PDF d'un CV à partir de ses données (étape 4b) ;
 - `extraire ID [--enregistrer]` : demande à Claude Haiku les infos de l'offre, les affiche
-  (étape 5a) et, avec --enregistrer, remplit les cases vides de la feuille 2 (étape 5b).
+  (étape 5a) et, avec --enregistrer, remplit les cases vides de la feuille 2 (étape 5b) ;
+- `adapter-cv ID` : CV adapté à l'offre par Claude, en PDF dans « Liste CV » (étape 6a),
+  puis Excel mis à jour : date d'envoi, chemin du CV, état « cv créé » (étape 6b).
 """
 
 import argparse
 import sys
+from datetime import date
 from pathlib import Path
 
 from suivi.config import DOSSIER_CV_GENERES, FICHIER_EXCEL, excel_est_ouvert
@@ -22,11 +25,13 @@ from suivi.excel_ecriture import (
     IdIntrouvableError,
     dossier_sauvegardes_de,
     enregistrer_candidature,
+    enregistrer_cv_cree,
     mettre_a_jour_etat,
 )
 from suivi.excel_io import ErreurStructureExcel, lire_candidatures, lire_offres
 from pydantic import ValidationError
 
+from suivi.adaptation import appliquer_adaptation, choisir_cv_de_base, demander_adaptation
 from suivi.extraction import ErreurExtraction, extraire_infos, vers_candidature
 from suivi.cv import charger_cv, generer_cv, nom_fichier_cv
 from suivi.latex import ErreurCompilation, compiler_pdf
@@ -234,6 +239,61 @@ def commande_extraire(fichier_excel: Path, id_offre: str, enregistrer: bool) -> 
     return 0
 
 
+def commande_adapter_cv(
+    fichier_excel: Path, id_offre: str, fichier_cv: Path | None, ecraser: bool
+) -> int:
+    """Texte de l'offre → infos (Claude) → CV adapté (Claude + vérifications) → PDF → Excel."""
+    id_offre = id_offre.strip().upper()
+    texte = lire_texte(chemin_texte(id_offre))
+    if texte is None:
+        print(f"❌ texte absent ou trop court : {chemin_texte(id_offre)}", file=sys.stderr)
+        return 2
+
+    # Vérifications AVANT de payer Claude.
+    offre = next((o for o in lire_offres(fichier_excel).offres if o.id == id_offre), None)
+    if offre is None:
+        raise IdIntrouvableError(f"« {id_offre} » absent de la feuille 1 : ajoute d'abord l'offre.")
+    if excel_est_ouvert(fichier_excel):
+        raise ExcelOuvertError("ferme Excel avant de lancer (rien n'a été envoyé à Claude)")
+    deja_faits = sorted(DOSSIER_CV_GENERES.glob(f"{id_offre}_CV_*.pdf"))
+    if deja_faits and not ecraser:
+        print(f"❌ un CV existe déjà pour {id_offre} : {deja_faits[0].name}\n"
+              "   Ajoute --ecraser pour le refaire.", file=sys.stderr)
+        return 2
+
+    print(f"1/4 Lecture de l'offre {id_offre} par Claude…")
+    infos = extraire_infos(texte)
+    fichier_cv = fichier_cv or choisir_cv_de_base(infos.intitule_poste)
+    print(f"    {infos.intitule_poste} chez {infos.entreprise} → base : {fichier_cv.name}")
+
+    print("2/4 Adaptation du CV par Claude…")
+    cv_base = charger_cv(fichier_cv)
+    cv, avertissements = appliquer_adaptation(cv_base, demander_adaptation(cv_base, texte))
+    print(f"    Titre  : {cv_base.titre} → {cv.titre}")
+    print(f"    Profil : {cv.profil}")
+    for avertissement in avertissements:
+        print(f"    ⚠️  {avertissement} (contenu d'origine gardé)")
+
+    print("3/4 Compilation du PDF…")
+    nom = nom_fichier_cv(id_offre, infos.entreprise_courte)
+    pdf = generer_cv(cv, nom, DOSSIER_CV_GENERES, ecraser)
+    print(f"    {pdf}")
+
+    print("4/4 Mise à jour de l'Excel…")
+    existante = next(
+        (c for c in lire_candidatures(fichier_excel).candidatures if c.id == id_offre), None
+    )
+    lien = str(offre.lien_offre) if offre.lien_offre else offre.fichier_texte
+    candidature = vers_candidature(id_offre, infos, lien, existante).model_copy(
+        # Toujours réécrits : un nouveau CV = une nouvelle date d'envoi (date de création).
+        update={"date_envoi": date.today(), "chemin_pdf_cv": str(pdf)}
+    )
+    ligne = enregistrer_cv_cree(fichier_excel, candidature)
+    print(f"✅ {id_offre} : feuille 2 ligne {ligne}, état « {EtatOffre.CV_CREE.value} »")
+    print(f'   Pour ouvrir le CV : open "{pdf}"')
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="suivi", description="Suivi des candidatures")
     parser.add_argument(
@@ -278,6 +338,12 @@ def main() -> None:
     parser_extraire.add_argument(
         "--enregistrer", action="store_true", help="remplir les cases vides de la feuille 2"
     )
+    parser_adapter = sous_commandes.add_parser(
+        "adapter-cv", help="CV adapté à l'offre par Claude, en PDF dans « Liste CV »"
+    )
+    parser_adapter.add_argument("id", help="ID de l'offre, ex. CAND-002")
+    parser_adapter.add_argument("--cv", type=Path, help="imposer le CV de base (fichier .json)")
+    parser_adapter.add_argument("--ecraser", action="store_true", help="remplacer le PDF s'il existe")
     args = parser.parse_args()
 
     try:
@@ -297,6 +363,8 @@ def main() -> None:
             sys.exit(commande_generer_cv(args.fichier, args))
         if args.commande == "extraire":
             sys.exit(commande_extraire(args.excel, args.id, args.enregistrer))
+        if args.commande == "adapter-cv":
+            sys.exit(commande_adapter_cv(args.excel, args.id, args.cv, args.ecraser))
     except (
         FileNotFoundError, ErreurStructureExcel, ExcelOuvertError, IdIntrouvableError, ValueError,
         ErreurCompilation, ErreurExtraction,

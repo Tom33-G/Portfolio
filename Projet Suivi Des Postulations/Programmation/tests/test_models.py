@@ -83,3 +83,10 @@ def test_candidature_convertit_date_excel_et_salaire():
     c = Candidature(id="CAND-001", date_envoi=datetime(2026, 12, 4), salaire=45000, ligne_excel=2)
     assert c.date_envoi.isoformat() == "2026-12-04"
     assert c.salaire == "45000"
+
+
+def test_reponse_entreprise_oui_ou_non():
+    from suivi.models import Candidature
+    assert Candidature(id="CAND-001", reponse_entreprise=" NON ").reponse_entreprise == "non"
+    with pytest.raises(ValidationError):
+        Candidature(id="CAND-001", reponse_entreprise="peut-être")

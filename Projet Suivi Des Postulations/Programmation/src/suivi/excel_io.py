@@ -40,8 +40,11 @@ COLONNES_CANDIDATURES: dict[str, str] = {
     "lieu": "lieu",
     "salaire": "salaire",
     "lien offre": "lien_offre",
-    "chemin pdf cv": "chemin_pdf_cv",
-    "chemin pdf lettre": "chemin_pdf_lettre",
+    "cv pdf": "chemin_pdf_cv",
+    "chemin pdf cv": "chemin_pdf_cv",  # ancien nom
+    "lettre pdf": "chemin_pdf_lettre",
+    "chemin pdf lettre": "chemin_pdf_lettre",  # ancien nom
+    "reponse entreprise": "reponse_entreprise",
     "details utiles": "details_utiles",
     "resume de l'offre": "details_utiles",  # ancien nom, renommé à l'étape 2
 }
@@ -78,17 +81,22 @@ def _normaliser_entete(valeur: object) -> str:
     return normaliser_texte(texte)
 
 
+# Colonnes ajoutées par le programme lui-même : leur absence n'est pas une erreur
+# (elles sont créées à la prochaine écriture).
+COLONNES_FACULTATIVES = {"reponse_entreprise"}
+
+
 def reperer_colonnes(feuille: Worksheet, correspondances: dict[str, str]) -> dict[str, int]:
     """Lit la ligne 1 et renvoie {nom_du_champ: numéro_de_colonne}.
 
-    Lève ErreurStructureExcel si une colonne attendue est absente.
+    Lève ErreurStructureExcel si une colonne attendue (non facultative) est absente.
     """
     colonnes: dict[str, int] = {}
     for cellule in feuille[1]:
         champ = correspondances.get(_normaliser_entete(cellule.value))
         if champ and champ not in colonnes:
             colonnes[champ] = cellule.column
-    manquants = sorted(set(correspondances.values()) - colonnes.keys())
+    manquants = sorted(set(correspondances.values()) - colonnes.keys() - COLONNES_FACULTATIVES)
     if manquants:
         raise ErreurStructureExcel(
             f"feuille « {feuille.title} » : colonne(s) introuvable(s) pour {', '.join(manquants)}. "
