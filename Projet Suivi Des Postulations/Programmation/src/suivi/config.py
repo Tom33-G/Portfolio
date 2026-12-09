@@ -17,6 +17,9 @@ DOSSIER_CV_PRINCIPAUX = DOSSIER_PROJET / "CV Principaux"
 DOSSIER_CV_GENERES = DOSSIER_PROJET / "Liste CV"
 NOM_SOUS_DOSSIER_LATEX = "Sources LaTeX"  # les .tex, rangés à part pour ne garder que les PDF visibles
 DOSSIER_LETTRES_GENEREES = DOSSIER_PROJET / "Liste Lettres de motivations"
+DOSSIER_LETTRE_PRINCIPALE = DOSSIER_PROJET / "Lettre de motivation principale"
+# La lettre de référence ; « {de_poste} » et « {entreprise} » y sont remplis pour chaque offre.
+FICHIER_LETTRE_PRINCIPALE = DOSSIER_LETTRE_PRINCIPALE / "Lettre de motivation principale.json"
 DOSSIER_TEXTES_OFFRES = DOSSIER_PROJET / "Offres texte"  # un fichier CAND-XXX.txt par offre
 NOM_DOSSIER_SAUVEGARDES = "Sauvegardes Excel"  # créé à côté du classeur modifié
 NB_SAUVEGARDES_GARDEES = 10  # au-delà, les plus anciennes copies sont supprimées

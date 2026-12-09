@@ -118,3 +118,77 @@ def appliquer_adaptation(cv: CV, adaptation: AdaptationCV) -> tuple[CV, list[str
 
     # model_copy : une copie modifiée ; le CV d'origine n'est jamais touché.
     return cv.model_copy(update=modifications), avertissements
+
+
+# --- Étape 7b : la lettre de motivation ------------------------------------------------
+CONSIGNES_LETTRE = """Tu adaptes une lettre de motivation à une offre d'emploi.
+Tu reçois le CV (JSON), l'offre et la lettre de référence (une liste de paragraphes).
+Tu renvoies la lettre complète, avec le même nombre de paragraphes.
+
+Le lecteur est un recruteur RH, pas un expert technique : langage simple et clair,
+phrases courtes, en bon français courant.
+- Pas de jargon ni d'anglicisme, même s'ils sont dans l'offre : reformule-les en mots
+  simples (ex. « practice Data » → « pôle Data » ou « équipe Data » ; « delivery » →
+  « livraison des projets » ; « stakeholders » → « interlocuteurs »).
+- Seuls les noms d'outils restent tels quels (Excel, Power BI, SQL, Python…). Il a déjà le CV sous les yeux : la lettre
+parle surtout de MOTIVATION (pourquoi ce poste, cette entreprise, ces missions).
+
+Le 2e paragraphe (l'expérience) est le plus important : réécris-le entièrement.
+- Rappelle simplement ce que l'offre recherche (2 ou 3 attentes principales).
+- Pour chaque attente, dis simplement que tu as déjà travaillé dessus, en nommant où :
+  l'expérience professionnelle (ex. Excel, Power BI, VBA → l'alternance chez Sabena Technics)
+  ou un projet personnel (ex. cloud, BigQuery → le projet qui utilise le cloud).
+- Ne recopie pas les résultats chiffrés du CV : AU PLUS UN chiffre dans toute la lettre.
+
+Les autres paragraphes : garde leur rôle, leur ton et leurs tournures, mais adapte-les
+pour que toute la lettre soit cohérente avec l'offre (secteur, missions, entreprise).
+Retire ce qui ne correspond pas à l'offre (ex. l'environnement si l'offre n'en parle pas).
+Le 1er paragraphe cite le poste et l'entreprise.
+
+Règles strictes pour toute la lettre :
+- N'utilise QUE des faits présents dans le CV : aucune compétence, outil, chiffre,
+  entreprise ou diplôme absent du CV. Si l'offre demande quelque chose d'absent, n'en parle pas.
+- Longueur totale : environ 10 % de moins que la lettre de référence.
+- En français, à la première personne, sans gras, sans liste, sans lien.
+- Pas de formule d'appel (« Madame, Monsieur ») ni de formule de politesse finale :
+  elles sont ajoutées automatiquement."""
+
+
+class LettreAdaptee(BaseModel):
+    paragraphes: list[str] = Field(description="les paragraphes de la lettre, dans l'ordre")
+
+
+def demander_lettre(cv: CV, texte_offre: str, paragraphes: list[str], client=None) -> list[str]:
+    reference = "\n\n".join(f"[Paragraphe {i}]\n{p}" for i, p in enumerate(paragraphes, 1))
+    contenu = (
+        f"<cv>\n{cv.model_dump_json(indent=1)}\n</cv>\n\n<offre>\n{texte_offre}\n</offre>\n\n"
+        f"<lettre_de_reference>\n{reference}\n</lettre_de_reference>"
+    )
+    return demander_a_claude(CONSIGNES_LETTRE, contenu, LettreAdaptee, client, max_tokens=3000).paragraphes
+
+
+NB_CHIFFRES_MAX_LETTRE = 1  # le recruteur a déjà les chiffres sous les yeux, dans le CV
+LONGUEUR_LETTRE = (0.65, 1.0)  # par rapport à la référence (cible demandée : environ 0,9)
+
+
+def verifier_lettre(nouveaux: list[str], anciens: list[str], cv: CV) -> list[str]:
+    """Renvoie la liste des problèmes (vide si la lettre est acceptable)."""
+    problemes = []
+    if len(nouveaux) != len(anciens):
+        problemes.append(f"{len(nouveaux)} paragraphes au lieu de {len(anciens)}")
+    texte, reference = " ".join(nouveaux), " ".join(anciens)
+    inventes = _nombres(texte) - _nombres(cv.model_dump_json()) - _nombres(reference)
+    if inventes:
+        problemes.append(f"chiffres absents du CV {sorted(inventes)}")
+    # « 1,5 M€ » ou « +10% » comptent pour un seul chiffre.
+    chiffres = re.findall(r"\d+(?:[.,]\d+)?", texte)
+    if len(chiffres) > NB_CHIFFRES_MAX_LETTRE:
+        problemes.append(f"trop de chiffres ({', '.join(chiffres)}) : {NB_CHIFFRES_MAX_LETTRE} au plus")
+    minimum, maximum = LONGUEUR_LETTRE
+    if not minimum * len(reference) <= len(texte) <= maximum * len(reference):
+        problemes.append(
+            f"longueur anormale ({len(texte)} caractères, attendu environ {int(0.9 * len(reference))})"
+        )
+    if "**" in texte or "](" in texte:
+        problemes.append("mise en forme (gras ou lien) interdite dans la lettre")
+    return problemes

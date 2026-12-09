@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from suivi.adaptation import (
-    AdaptationCV, appliquer_adaptation, choisir_cv_de_base, demander_adaptation,
+    AdaptationCV, LettreAdaptee, appliquer_adaptation, choisir_cv_de_base,
+    demander_adaptation, demander_lettre, verifier_lettre,
 )
 from suivi.cv import CV
 from test_cv import FAUX_CV  # le même faux CV que dans test_cv.py
@@ -80,3 +81,49 @@ def test_claude_recoit_le_cv_et_l_offre():
     contenu = appels[0]["messages"][0]["content"]
     assert "Alex Martin" in contenu and "Texte de l'offre" in contenu
     assert appels[0]["output_format"] is AdaptationCV
+
+
+# --- Étape 7b : la lettre de motivation ------------------------------------------------
+ANCIENS = ["Chez ACME, j'ai construit des tableaux de bord Power BI pour les équipes. " * 2] * 3
+
+
+def test_lettre_correcte_acceptee():
+    # Un seul chiffre, et environ 10 % plus courte que la référence.
+    nouveaux = [
+        "Vous cherchez un profil SQL : chez ACME, j'ai gagné 20% de précision. Motivé !",
+        *["Chez ACME, j'ai construit des tableaux de bord Power BI, ce qui me motive. " * 2] * 2,
+    ]
+    assert verifier_lettre(nouveaux, ANCIENS, CV_BASE) == []
+
+
+def test_plus_d_un_chiffre_refuse():
+    nouveaux = [ANCIENS[0][:-30] + " 20% en 2024.", *ANCIENS[1:]]  # deux chiffres, tous deux dans le CV
+    assert verifier_lettre(nouveaux, ANCIENS, CV_BASE) == ["trop de chiffres (20, 2024) : 1 au plus"]
+
+
+def test_chiffre_invente_refuse():
+    nouveaux = [*ANCIENS[:2], "Chez ACME, j'ai encadré 12 personnes sur des tableaux Power BI. " * 2]
+    assert "12" in verifier_lettre(nouveaux, ANCIENS, CV_BASE)[0]
+
+
+def test_nombre_de_paragraphes_different_refuse():
+    assert "paragraphes" in verifier_lettre(ANCIENS[:2], ANCIENS, CV_BASE)[0]
+
+
+@pytest.mark.parametrize("facteur", [0.5, 1.2])  # trop courte, ou plus longue que la référence
+def test_longueur_anormale_refusee(facteur):
+    nouveaux = [p[: int(len(p) * facteur)] if facteur < 1 else p + p[: len(p) // 2] for p in ANCIENS]
+    assert any("longueur" in pb for pb in verifier_lettre(nouveaux, ANCIENS, CV_BASE))
+
+
+def test_gras_refuse():
+    assert verifier_lettre(["**SQL** " + ANCIENS[0], *ANCIENS[1:]], ANCIENS, CV_BASE)
+
+
+def test_claude_recoit_cv_offre_et_lettre():
+    appels = []
+    reponse = SimpleNamespace(stop_reason="end_turn", parsed_output=LettreAdaptee(paragraphes=["A", "B", "C"]))
+    faux_client = SimpleNamespace(messages=SimpleNamespace(parse=lambda **a: appels.append(a) or reponse))
+    assert demander_lettre(CV_BASE, "Offre cloud", ["P1", "P2", "P3"], faux_client) == ["A", "B", "C"]
+    contenu = appels[0]["messages"][0]["content"]
+    assert "Alex Martin" in contenu and "Offre cloud" in contenu and "[Paragraphe 2]\nP2" in contenu

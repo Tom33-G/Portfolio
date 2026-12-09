@@ -64,7 +64,7 @@ def charger_cv(fichier_json: Path) -> CV:
 
 
 # --- La mise en page (Jinja2) ----------------------------------------------------------
-def _environnement_jinja() -> Environment:
+def environnement_jinja() -> Environment:
     """Jinja2 utilise normalement {{ }} et {% %}, qui se mélangent avec les accolades
     de LaTeX. On choisit donc des repères qui ressemblent à des commandes LaTeX."""
     env = Environment(
@@ -87,7 +87,7 @@ def _environnement_jinja() -> Environment:
 
 def rendre_tex(cv: CV) -> str:
     """Remplit le gabarit avec le contenu du CV et renvoie le code LaTeX complet."""
-    return _environnement_jinja().get_template("cv.tex.j2").render(cv=cv)
+    return environnement_jinja().get_template("cv.tex.j2").render(cv=cv)
 
 
 # --- Nom des fichiers -----------------------------------------------------------------
@@ -124,13 +124,9 @@ def nom_fichier_cv(id_offre: str, entreprise: str) -> str:
     return f"{id_offre.strip().upper()}_CV_{condenser_entreprise(entreprise)}"
 
 
-def generer_cv(
-    cv: CV, nom_fichier: str, dossier_sortie: Path, ecraser: bool = False
-) -> Path:
-    """Crée « <dossier_sortie>/<nom_fichier>.pdf » et renvoie son chemin.
-
-    Le .tex est rangé à part, dans « <dossier_sortie>/Sources LaTeX/ » (utile pour Overleaf).
-    """
+def ecrire_et_compiler(tex: str, nom_fichier: str, dossier_sortie: Path, ecraser: bool = False) -> Path:
+    """Écrit le .tex dans « <dossier_sortie>/Sources LaTeX/ », puis crée
+    « <dossier_sortie>/<nom_fichier>.pdf » et renvoie son chemin. Sert au CV et à la lettre."""
     dossier_latex = dossier_sortie / NOM_SOUS_DOSSIER_LATEX
     fichier_tex = dossier_latex / f"{nom_fichier}.tex"
     fichier_pdf = dossier_sortie / f"{nom_fichier}.pdf"
@@ -139,5 +135,10 @@ def generer_cv(
             if fichier.exists():
                 raise ErreurCompilation(f"« {fichier.name} » existe déjà : rien n'a été remplacé")
     dossier_latex.mkdir(parents=True, exist_ok=True)
-    fichier_tex.write_text(rendre_tex(cv), encoding="utf-8")
+    fichier_tex.write_text(tex, encoding="utf-8")
     return compiler_pdf(fichier_tex, dossier_sortie, ecraser=ecraser)
+
+
+def generer_cv(cv: CV, nom_fichier: str, dossier_sortie: Path, ecraser: bool = False) -> Path:
+    """Crée « <dossier_sortie>/<nom_fichier>.pdf » (le .tex va dans « Sources LaTeX/ »)."""
+    return ecrire_et_compiler(rendre_tex(cv), nom_fichier, dossier_sortie, ecraser)
