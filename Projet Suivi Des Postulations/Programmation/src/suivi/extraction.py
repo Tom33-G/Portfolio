@@ -24,7 +24,11 @@ Règles :
   « SocieteGenerale », « Capgemini Technology Services » → « Capgemini »).
 - application : le site où l'offre est publiée (LinkedIn, HelloWork, Welcome to the Jungle…).
 - mots_cles : 5 à 10 compétences ou outils demandés (ex. « SQL », « Power BI »).
-- resume : 2 phrases en français sur les missions principales."""
+- resume : 2 phrases en français sur les missions principales.
+- effectif_min / effectif_max : la fourchette du nombre de salariés de l'entreprise
+  (ex. 1000 et 5000). Prends-la dans l'offre ; sinon, si l'entreprise est connue, donne
+  ton estimation. Si l'offre passe par un cabinet de recrutement sans nommer le client,
+  c'est le cabinet. Si tu ne sais pas, mets null aux deux."""
 
 
 class InfosOffre(BaseModel):
@@ -38,6 +42,8 @@ class InfosOffre(BaseModel):
     application: str | None = Field(description="site de publication de l'offre")
     mots_cles: list[str]
     resume: str
+    effectif_min: int | None = Field(default=None, description="nombre de salariés, bas de la fourchette")
+    effectif_max: int | None = Field(default=None, description="nombre de salariés, haut de la fourchette")
 
 
 class ErreurExtraction(Exception):
@@ -107,6 +113,32 @@ def site_depuis_lien(lien: str | None) -> str | None:
     """« https://www.hellowork.com/… » → « HelloWork » ; None si le site est inconnu."""
     return next((nom for cle, nom in SITES.items() if cle in (lien or "").lower()), None)
 
+def _en_k(nombre: int) -> str:
+    """9000 → « 9k », 1500 → « 1,5k », 250 → « 250 »."""
+    if nombre < 1000:
+        return str(nombre)
+    return f"{nombre / 1000:.1f}".rstrip("0").rstrip(".").replace(".", ",") + "k"
+
+
+def formater_effectif(minimum: int | None, maximum: int | None) -> str | None:
+    """(1000, 5000) → « 1k-5k » ; (50000, None) → « 50k+ » ; (None, None) → None."""
+    if minimum and maximum and minimum != maximum:
+        return f"{_en_k(minimum)}-{_en_k(maximum)}"
+    if minimum and maximum:
+        return _en_k(minimum)
+    if minimum:
+        return f"{_en_k(minimum)}+"
+    if maximum:
+        return f"< {_en_k(maximum)}"
+    return None
+
+
+def entreprise_avec_effectif(infos: InfosOffre) -> str:
+    """« Randstad (40k-50k) », ou juste « Randstad » si l'effectif est inconnu."""
+    effectif = formater_effectif(infos.effectif_min, infos.effectif_max)
+    return f"{infos.entreprise} ({effectif})" if effectif else infos.entreprise
+
+
 def vers_candidature(
     id_offre: str, infos: InfosOffre, lien_offre: str | None, existante: Candidature | None = None
 ) -> Candidature:
@@ -115,7 +147,7 @@ def vers_candidature(
     details = f"{infos.resume}\nMots-clés : {', '.join(infos.mots_cles)}"
     proposition = {
         "intitule_poste": infos.intitule_poste,
-        "entreprise": infos.entreprise,
+        "entreprise": entreprise_avec_effectif(infos),  # ex. « Randstad (40k-50k) »
         "lieu": infos.lieu,
         "salaire": infos.salaire,
         "application": site_depuis_lien(lien_offre) or infos.application,

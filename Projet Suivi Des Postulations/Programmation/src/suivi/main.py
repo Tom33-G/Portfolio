@@ -14,7 +14,9 @@ Commandes :
   puis Excel mis à jour : date d'envoi, chemin du CV, état « cv créé » (étape 6b) ;
 - `generer-lettre FICHIER.json` : fabrique le PDF d'une lettre à partir de ses données (étape 7a) ;
 - `adapter-lettre ID` : lettre de référence adaptée par Claude (surtout le 2e paragraphe, d'après le CV),
-  en PDF dans « Liste Lettres de motivations », puis colonne « Lettre PDF » remplie (étape 7b).
+  en PDF dans « Liste Lettres de motivations », puis colonne « Lettre PDF » remplie (étape 7b) ;
+- `interface` : (re)crée la feuille « Interface » de l'Excel, avec ses boutons (étape 9a) ;
+- `candidater` : tout d'un coup pour chaque offre « à traiter » : textes, CV, lettre, Excel (étape 8).
 """
 
 import argparse
@@ -24,7 +26,6 @@ from pathlib import Path
 
 from suivi.config import (
     DOSSIER_CV_GENERES, DOSSIER_CV_PRINCIPAUX, DOSSIER_LETTRES_GENEREES, FICHIER_EXCEL,
-    FICHIER_LETTRE_PRINCIPALE,
     excel_est_ouvert,
 )
 from suivi.excel_ecriture import (
@@ -38,13 +39,14 @@ from suivi.excel_ecriture import (
 from suivi.excel_io import ErreurStructureExcel, lire_candidatures, lire_offres
 from pydantic import ValidationError
 
-from suivi.adaptation import (
-    appliquer_adaptation, choisir_cv_de_base, demander_adaptation, demander_lettre,
-    verifier_lettre,
+from suivi.adaptation import choisir_cv_de_base, est_sur_mesure
+from suivi.candidature_auto import (
+    deja_faits, preparer_ligne, produire_cv, produire_lettre, traiter_offre,
 )
-from suivi.extraction import ErreurExtraction, extraire_infos, vers_candidature
+from suivi.extraction import ErreurExtraction, creer_client, extraire_infos, vers_candidature
 from suivi.cv import charger_cv, generer_cv, nom_fichier_cv
-from suivi.lettre import charger_lettre, generer_lettre, nom_fichier_lettre, personnaliser
+from suivi.interface import NOM_FEUILLE, installer_interface
+from suivi.lettre import charger_lettre, generer_lettre, nom_fichier_lettre
 from suivi.latex import ErreurCompilation, compiler_pdf
 from suivi.models import Candidature, EtatOffre
 from suivi.recuperation import RecuperationImpossible, normaliser_url, recuperer_texte
@@ -264,10 +266,17 @@ def _verifier_avant_claude(
         raise IdIntrouvableError(f"« {id_offre} » absent de la feuille 1 : ajoute d'abord l'offre.")
     if excel_est_ouvert(fichier_excel):
         raise ExcelOuvertError("ferme Excel avant de lancer (rien n'a été envoyé à Claude)")
-    deja_faits = sorted(dossier.glob(f"{id_offre}_{genre}_*.pdf"))
-    if deja_faits and not ecraser:
-        raise DejaFait(f"{deja_faits[0].name} existe déjà : ajoute --ecraser pour le refaire")
+    existants = sorted(dossier.glob(f"{id_offre}_{genre}_*.pdf"))
+    if existants and not ecraser:
+        raise DejaFait(f"{existants[0].name} existe déjà : ajoute --ecraser pour le refaire")
     return offre
+
+
+def _texte_ou_erreur(id_offre: str) -> str | None:
+    texte = lire_texte(chemin_texte(id_offre))
+    if texte is None:
+        print(f"❌ texte absent ou trop court : {chemin_texte(id_offre)}", file=sys.stderr)
+    return texte
 
 
 def commande_adapter_cv(
@@ -275,43 +284,27 @@ def commande_adapter_cv(
 ) -> int:
     """Texte de l'offre → infos (Claude) → CV adapté (Claude + vérifications) → PDF → Excel."""
     id_offre = id_offre.strip().upper()
-    texte = lire_texte(chemin_texte(id_offre))
-    if texte is None:
-        print(f"❌ texte absent ou trop court : {chemin_texte(id_offre)}", file=sys.stderr)
+    if (texte := _texte_ou_erreur(id_offre)) is None:
         return 2
-
     offre = _verifier_avant_claude(fichier_excel, id_offre, DOSSIER_CV_GENERES, "CV", ecraser)
 
-    print(f"1/4 Lecture de l'offre {id_offre} par Claude…")
+    print(f"1/3 Lecture de l'offre {id_offre} par Claude…")
     infos = extraire_infos(texte)
-    fichier_cv = fichier_cv or choisir_cv_de_base(infos.intitule_poste)
-    print(f"    {infos.intitule_poste} chez {infos.entreprise} → base : {fichier_cv.name}")
+    print(f"    {infos.intitule_poste} chez {infos.entreprise}")
 
-    print("2/4 Adaptation du CV par Claude…")
-    cv_base = charger_cv(fichier_cv)
-    cv, avertissements = appliquer_adaptation(cv_base, demander_adaptation(cv_base, texte))
-    print(f"    Titre  : {cv_base.titre} → {cv.titre}")
-    print(f"    Profil : {cv.profil}")
-    for avertissement in avertissements:
+    print("2/3 Adaptation du CV par Claude, puis PDF…")
+    res = produire_cv(id_offre, infos, texte, fichier_cv, ecraser)
+    print(f"    Titre  : {res.cv_base.titre} → {res.cv.titre}")
+    print(f"    Profil : {res.cv.profil}")
+    for avertissement in res.avertissements:
         print(f"    ⚠️  {avertissement} (contenu d'origine gardé)")
 
-    print("3/4 Compilation du PDF…")
-    nom = nom_fichier_cv(id_offre, infos.entreprise_courte)
-    pdf = generer_cv(cv, nom, DOSSIER_CV_GENERES, ecraser)
-    print(f"    {pdf}")
-
-    print("4/4 Mise à jour de l'Excel…")
-    existante = next(
-        (c for c in lire_candidatures(fichier_excel).candidatures if c.id == id_offre), None
-    )
-    lien = str(offre.lien_offre) if offre.lien_offre else offre.fichier_texte
-    candidature = vers_candidature(id_offre, infos, lien, existante).model_copy(
-        # Toujours réécrits : un nouveau CV = une nouvelle date d'envoi (date de création).
-        update={"date_envoi": date.today(), "chemin_pdf_cv": str(pdf)}
-    )
-    ligne = enregistrer_cv_cree(fichier_excel, candidature)
+    print("3/3 Mise à jour de l'Excel…")
+    ligne = enregistrer_cv_cree(fichier_excel, preparer_ligne(
+        offre, infos, fichier_excel, date_envoi=date.today(), chemin_pdf_cv=str(res.pdf)
+    ))
     print(f"✅ {id_offre} : feuille 2 ligne {ligne}, état « {EtatOffre.CV_CREE.value} »")
-    print(f'   Pour ouvrir le CV : open "{pdf}"')
+    print(f'   Pour ouvrir le CV : open "{res.pdf}"')
     return 0
 
 
@@ -331,46 +324,105 @@ def commande_adapter_lettre(
 ) -> int:
     """Lettre de référence adaptée par Claude (surtout le 2e paragraphe) → PDF → Excel."""
     id_offre = id_offre.strip().upper()
-    texte = lire_texte(chemin_texte(id_offre))
-    if texte is None:
-        print(f"❌ texte absent ou trop court : {chemin_texte(id_offre)}", file=sys.stderr)
+    if (texte := _texte_ou_erreur(id_offre)) is None:
         return 2
     offre = _verifier_avant_claude(fichier_excel, id_offre, DOSSIER_LETTRES_GENEREES, "Lettre", ecraser)
 
-    print(f"1/4 Lecture de l'offre {id_offre} par Claude…")
+    print(f"1/3 Lecture de l'offre {id_offre} par Claude…")
     infos = extraire_infos(texte)
-    fichier_cv = fichier_cv or choisir_cv_de_base(infos.intitule_poste)
-    cv = charger_cv(fichier_cv)
-    lettre = personnaliser(charger_lettre(FICHIER_LETTRE_PRINCIPALE), infos.entreprise, infos.intitule_poste)
-    print(f"    {infos.intitule_poste} chez {infos.entreprise} → expériences de : {fichier_cv.name}")
+    print(f"    {infos.intitule_poste} chez {infos.entreprise}")
 
-    print("2/4 Adaptation de la lettre par Claude…")
-    nouveaux = demander_lettre(cv, texte, lettre.paragraphes)
-    problemes = verifier_lettre(nouveaux, lettre.paragraphes, cv)
-    if problemes:
-        for probleme in problemes:
-            print(f"    ⚠️  {probleme} (lettre de référence gardée)")
-    else:
-        lettre = lettre.model_copy(update={"paragraphes": nouveaux})
-        for numero, paragraphe in enumerate(nouveaux, 1):
-            print(f"    §{numero} {paragraphe}\n")
+    print("2/3 Adaptation de la lettre par Claude, puis PDF…")
+    cv = charger_cv(fichier_cv or choisir_cv_de_base(infos.intitule_poste))
+    res = produire_lettre(id_offre, infos, texte, cv, ecraser)
+    for avertissement in res.avertissements:
+        print(f"    ⚠️  {avertissement}")
+    for numero, paragraphe in enumerate(res.lettre.paragraphes, 1):
+        print(f"    §{numero} {paragraphe}\n")
 
-    print("3/4 Compilation du PDF…")
-    nom = nom_fichier_lettre(id_offre, infos.entreprise_courte)
-    pdf = generer_lettre(lettre, cv, nom, DOSSIER_LETTRES_GENEREES, ecraser)
-    print(f"    {pdf}")
-
-    print("4/4 Mise à jour de l'Excel (Lettre PDF)…")
-    existante = next(
-        (c for c in lire_candidatures(fichier_excel).candidatures if c.id == id_offre), None
+    print("3/3 Mise à jour de l'Excel (Lettre PDF)…")
+    _, ligne = enregistrer_candidature(
+        fichier_excel, preparer_ligne(offre, infos, fichier_excel, chemin_pdf_lettre=str(res.pdf))
     )
-    lien = str(offre.lien_offre) if offre.lien_offre else offre.fichier_texte
-    candidature = vers_candidature(id_offre, infos, lien, existante).model_copy(
-        update={"chemin_pdf_lettre": str(pdf)}
-    )
-    _, ligne = enregistrer_candidature(fichier_excel, candidature)
     print(f"✅ {id_offre} : feuille 2 ligne {ligne}")
-    print(f'   Pour ouvrir la lettre : open "{pdf}"')
+    print(f'   Pour ouvrir la lettre : open "{res.pdf}"')
+    return 0
+
+
+COUT_PAR_OFFRE = 0.0015  # en dollars : 3 appels à Claude Haiku (estimation)
+
+
+def commande_candidater(fichier_excel: Path, id_offre: str | None, oui: bool, ecraser: bool) -> int:
+    """Étape 8 : pour chaque offre « à traiter », CV + lettre + Excel, en une commande."""
+    offres = lire_offres(fichier_excel).offres
+    if id_offre:
+        offres = [o for o in offres if o.id == id_offre.strip().upper()]
+        if not offres:
+            raise IdIntrouvableError(f"« {id_offre} » : pas d'offre valide dans la feuille 1")
+
+    # 1. Les textes des offres (téléchargés ou demandés), comme « suivi textes ».
+    print("1. Préparation des textes des offres…")
+    a_fournir = [r for r in preparer_textes(offres, fichier_excel) if r.statut is StatutTexte.A_FOURNIR]
+    for r in a_fournir:
+        print(f"   📄 {r.id} : texte à fournir dans « {r.chemin.name} » (offre ignorée pour l'instant)")
+
+    # 2. Les offres prêtes : « à traiter » (relu après l'étape 1), texte présent, pas déjà faites.
+    ids = {o.id for o in offres}
+    pretes = []
+    for offre in lire_offres(fichier_excel).offres:
+        if offre.id not in ids or offre.etat is not EtatOffre.A_TRAITER:
+            continue
+        if (texte := lire_texte(chemin_texte(offre.id))) is None:
+            continue
+        if (existants := deja_faits(offre.id)) and not ecraser:
+            print(f"   ⏭️  {offre.id} : déjà fait ({existants[0].name}), ajoute --ecraser pour refaire")
+            continue
+        pretes.append((offre, texte))
+    if not pretes:
+        print("\nAucune offre à traiter.")
+        return 1 if a_fournir else 0
+
+    # 3. Confirmation : on va dépenser des crédits.
+    print(f"\n2. {len(pretes)} offre(s) prête(s) : {', '.join(o.id for o, _ in pretes)}")
+    cout = f"{len(pretes) * COUT_PAR_OFFRE * 100:.1f}".replace(".", ",")  # virgule à la française
+    print(f"   Coût estimé : environ {cout} centime(s) de dollar.")
+    if not oui and input("   Continuer ? (o/n) ").strip().lower() not in ("o", "oui"):
+        print("Annulé : rien n'a été envoyé à Claude.")
+        return 0
+
+    # 4. Une offre après l'autre ; une erreur n'arrête pas les suivantes.
+    client = creer_client()  # un seul client pour tous les appels
+    reussies, echecs = [], []
+    for numero, (offre, texte) in enumerate(pretes, 1):
+        print(f"\n3. [{numero}/{len(pretes)}] {offre.id}…")
+        try:
+            res = traiter_offre(offre, texte, fichier_excel, ecraser, client=client)
+        except ExcelOuvertError:
+            raise  # Excel ouvert : inutile de continuer, toutes les offres échoueraient
+        except (ErreurExtraction, ErreurCompilation, ValueError) as erreur:
+            print(f"   ❌ {erreur}")
+            echecs.append(offre.id)
+            continue
+        print(f"   {res.infos.intitule_poste} chez {res.infos.entreprise}")
+        if est_sur_mesure(res.infos.intitule_poste):
+            print(f"   ✂️  CV sur mesure, titre « {res.cv.cv.titre} »")
+        print(f"   ✅ {res.cv.pdf.name}\n   ✅ {res.lettre.pdf.name}")
+        for avertissement in res.avertissements:
+            print(f"   ⚠️  {avertissement}")
+        reussies.append(offre.id)
+
+    # 5. Bilan.
+    print(f"\nBilan : {len(reussies)} candidature(s) prête(s)", end="")
+    print(f", {len(echecs)} échec(s) : {', '.join(echecs)}" if echecs else ".")
+    if reussies:
+        print(f'Pour voir les PDF : open "{DOSSIER_CV_GENERES}" "{DOSSIER_LETTRES_GENEREES}"')
+    return 1 if echecs or a_fournir else 0
+
+
+def commande_interface(fichier_excel: Path) -> int:
+    installer_interface(fichier_excel)
+    print(f"✅ Feuille « {NOM_FEUILLE} » créée en première position dans {fichier_excel.name}.")
+    print(f'   Pour la voir : open "{fichier_excel}"')
     return 0
 
 
@@ -438,6 +490,13 @@ def main() -> None:
     parser_adl.add_argument("id", help="ID de l'offre, ex. CAND-002")
     parser_adl.add_argument("--cv", type=Path, help="imposer le CV d'où viennent les expériences")
     parser_adl.add_argument("--ecraser", action="store_true", help="remplacer le PDF s'il existe")
+    parser_cand_auto = sous_commandes.add_parser(
+        "candidater", help="tout faire : textes, CV, lettre et Excel pour les offres « à traiter »"
+    )
+    parser_cand_auto.add_argument("--id", help="ne traiter qu'une offre, ex. CAND-002")
+    parser_cand_auto.add_argument("--oui", action="store_true", help="ne pas demander de confirmation")
+    parser_cand_auto.add_argument("--ecraser", action="store_true", help="refaire les offres déjà faites")
+    sous_commandes.add_parser("interface", help="(re)créer la feuille « Interface » de l'Excel")
     args = parser.parse_args()
 
     try:
@@ -459,6 +518,10 @@ def main() -> None:
             sys.exit(commande_extraire(args.excel, args.id, args.enregistrer))
         if args.commande == "generer-lettre":
             sys.exit(commande_generer_lettre(args.fichier, args))
+        if args.commande == "interface":
+            sys.exit(commande_interface(args.excel))
+        if args.commande == "candidater":
+            sys.exit(commande_candidater(args.excel, args.id, args.oui, args.ecraser))
         if args.commande == "adapter-lettre":
             sys.exit(commande_adapter_lettre(args.excel, args.id, args.cv, args.ecraser))
         if args.commande == "adapter-cv":

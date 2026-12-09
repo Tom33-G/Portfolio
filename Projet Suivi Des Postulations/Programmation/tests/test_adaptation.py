@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from suivi.adaptation import (
-    AdaptationCV, LettreAdaptee, appliquer_adaptation, choisir_cv_de_base,
-    demander_adaptation, demander_lettre, verifier_lettre,
+    AdaptationCV, AdaptationSurMesure, LettreAdaptee, appliquer_adaptation, choisir_cv_de_base,
+    demander_adaptation, demander_lettre, est_sur_mesure, verifier_lettre,
 )
 from suivi.cv import CV
 from test_cv import FAUX_CV  # le même faux CV que dans test_cv.py
@@ -127,3 +127,57 @@ def test_claude_recoit_cv_offre_et_lettre():
     assert demander_lettre(CV_BASE, "Offre cloud", ["P1", "P2", "P3"], faux_client) == ["A", "B", "C"]
     contenu = appels[0]["messages"][0]["content"]
     assert "Alex Martin" in contenu and "Offre cloud" in contenu and "[Paragraphe 2]\nP2" in contenu
+
+
+# --- CV sur mesure (métier autre que Data Analyst / Data Engineer) ------------------------
+@pytest.mark.parametrize(
+    "intitule, attendu",
+    [("Ingenieur Data H/F", True), ("Chef de projet BI", True),
+     ("Data Analyst H/F", False), ("Senior Data Engineer", False)],
+)
+def test_est_sur_mesure(intitule, attendu):
+    assert est_sur_mesure(intitule) is attendu
+
+
+def sur_mesure(puces) -> AdaptationSurMesure:
+    return AdaptationSurMesure(
+        titre="Ingénieur Data", profil="Profil adapté.", ordre_puces_experiences=[[0, 1]],
+        ordre_competences=[[0, 1]], puces_experiences=[puces], puces_projets=[],
+    )
+
+
+def test_puces_reformulees_acceptees():
+    puces = ["Tableaux de bord fiables : **+20%** de précision.", "*Environnement :* SQL (BI)."]
+    cv, avertissements = appliquer_adaptation(CV_BASE, sur_mesure(puces))
+    assert avertissements == []
+    assert cv.titre == "Ingénieur Data"
+    assert cv.experiences[0].puces == puces
+
+
+def test_puce_qui_change_un_chiffre_refusee_seule():
+    puces = ["Tableaux de bord : **+30%** de précision.", "*Environnement :* SQL (BI)."]
+    cv, avertissements = appliquer_adaptation(CV_BASE, sur_mesure(puces))
+    assert cv.experiences[0].puces[0] == CV_BASE.experiences[0].puces[0]  # chiffre changé : refusée
+    assert cv.experiences[0].puces[1] == puces[1]  # l'autre est gardée
+    assert len(avertissements) == 1
+
+
+def test_puce_qui_perd_le_gras_refusee():
+    puces = ["Tableaux de bord : +20% de précision.", "*Environnement :* SQL."]
+    cv, _ = appliquer_adaptation(CV_BASE, sur_mesure(puces))
+    assert cv.experiences[0].puces[0] == CV_BASE.experiences[0].puces[0]
+
+
+def test_mauvais_nombre_de_puces_ignore():
+    cv, avertissements = appliquer_adaptation(CV_BASE, sur_mesure(["Une seule puce."]))
+    assert cv.experiences[0].puces == CV_BASE.experiences[0].puces
+    assert "nombre de puces" in avertissements[0]
+
+
+def test_sur_mesure_demande_le_bon_formulaire():
+    appels = []
+    reponse = SimpleNamespace(stop_reason="end_turn", parsed_output=sur_mesure(["a", "b"]))
+    faux_client = SimpleNamespace(messages=SimpleNamespace(parse=lambda **a: appels.append(a) or reponse))
+    demander_adaptation(CV_BASE, "Offre", faux_client, sur_mesure=True)
+    assert appels[0]["output_format"] is AdaptationSurMesure
+    assert "sur mesure" in appels[0]["system"]

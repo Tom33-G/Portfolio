@@ -7,7 +7,8 @@ import httpx
 import pytest
 
 from suivi.extraction import (
-    ErreurExtraction, InfosOffre, extraire_infos, site_depuis_lien, vers_candidature,
+    ErreurExtraction, InfosOffre, extraire_infos, formater_effectif, site_depuis_lien,
+    vers_candidature,
 )
 from suivi.models import Candidature
 
@@ -104,3 +105,26 @@ def test_site_lu_dans_le_lien_plutot_que_par_claude():
 def test_lien_toujours_reecrit_meme_si_deja_rempli():
     existante = Candidature(id="CAND-002", lien_offre="https://ancien.fr")
     assert vers_candidature("CAND-002", INFOS, "https://nouveau.fr", existante).lien_offre == "https://nouveau.fr"
+
+
+# --- Nombre de salariés -------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "minimum, maximum, attendu",
+    [
+        (1000, 5000, "1k-5k"),
+        (10, 50, "10-50"),
+        (250, 1500, "250-1,5k"),
+        (50000, None, "50k+"),
+        (9000, 9000, "9k"),
+        (None, 100, "< 100"),
+        (None, None, None),
+    ],
+)
+def test_formater_effectif(minimum, maximum, attendu):
+    assert formater_effectif(minimum, maximum) == attendu
+
+
+def test_colonne_entreprise_avec_effectif():
+    infos = INFOS.model_copy(update={"effectif_min": 40000, "effectif_max": 50000})
+    assert vers_candidature("CAND-002", infos, None).entreprise == "Louis Vuitton Malletier (40k-50k)"
+    assert vers_candidature("CAND-002", INFOS, None).entreprise == "Louis Vuitton Malletier"  # inconnu

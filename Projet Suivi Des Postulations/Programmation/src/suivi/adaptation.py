@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from suivi.config import DOSSIER_CV_PRINCIPAUX
 from suivi.cv import CV
 from suivi.extraction import demander_a_claude
+from suivi.models import normaliser_texte
 
 LONGUEUR_MAX_TITRE = 40
 
@@ -33,13 +34,42 @@ Règles strictes :
   numéros de ses valeurs (0 = première), de la plus utile à la moins utile pour l'offre."""
 
 
+# En plus, pour un métier qui n'est ni Data Analyst ni Data Engineer : CV « sur mesure ».
+CONSIGNES_SUR_MESURE = """
+Ce poste n'est PAS un poste classique de Data Analyst ou de Data Engineer :
+adapte le CV sur mesure, pour valoriser le profil au mieux pour CE métier.
+- titre : le nom du métier de l'offre, court, sans « H/F », sans niveau ni contrat
+  (ex. « Ingenieur Data H/F - CDI » → « Ingénieur Data »).
+- profil : présente le candidat pour ce métier précis, avec le vocabulaire de l'offre.
+- puces_experiences : pour chaque expérience, dans l'ordre du CV, ses puces REFORMULÉES
+  (même nombre, même ordre que dans le CV) pour mettre en avant ce qui sert l'offre.
+- puces_projets : pareil pour chaque projet.
+Pour ces reformulations : mêmes faits, EXACTEMENT les mêmes chiffres, garde la syntaxe
+**gras**, *italique* et [texte](lien) ; aucun outil ni compétence absents du CV."""
+
+
 class AdaptationCV(BaseModel):
-    """Ce que Claude doit renvoyer."""
+    """Ce que Claude doit renvoyer (métier classique : Data Analyst ou Data Engineer)."""
 
     titre: str
     profil: str
     ordre_puces_experiences: list[list[int]] = Field(description="une liste par expérience")
     ordre_competences: list[list[int]] = Field(description="une liste par ligne de compétences")
+
+
+class AdaptationSurMesure(AdaptationCV):
+    """Pour les autres métiers : en plus, les puces reformulées."""
+
+    puces_experiences: list[list[str]] = Field(description="une liste de puces par expérience")
+    puces_projets: list[list[str]] = Field(description="une liste de puces par projet")
+
+
+METIERS_CLASSIQUES = ("data analyst", "data engineer")
+
+
+def est_sur_mesure(intitule_poste: str) -> bool:
+    """Vrai si le métier n'est ni Data Analyst ni Data Engineer (ex. « Ingénieur Data »)."""
+    return not any(m in normaliser_texte(intitule_poste) for m in METIERS_CLASSIQUES)
 
 
 # --- Choix du CV de base -----------------------------------------------------------------
@@ -52,8 +82,14 @@ def choisir_cv_de_base(intitule_poste: str, dossier: Path = DOSSIER_CV_PRINCIPAU
 
 
 # --- Appel à Claude ----------------------------------------------------------------------
-def demander_adaptation(cv: CV, texte_offre: str, client=None) -> AdaptationCV:
+def demander_adaptation(
+    cv: CV, texte_offre: str, client=None, sur_mesure: bool = False
+) -> AdaptationCV:
     contenu = f"<cv>\n{cv.model_dump_json(indent=1)}\n</cv>\n\n<offre>\n{texte_offre}\n</offre>"
+    if sur_mesure:
+        return demander_a_claude(
+            CONSIGNES + CONSIGNES_SUR_MESURE, contenu, AdaptationSurMesure, client, max_tokens=4096
+        )
     return demander_a_claude(CONSIGNES, contenu, AdaptationCV, client, max_tokens=2048)
 
 
@@ -71,11 +107,52 @@ def _reordonner(elements: list, ordre: list[int]) -> list | None:
     return [elements[i] for i in ordre]
 
 
+def _puce_acceptable(nouvelle: str, ancienne: str) -> bool:
+    """Une puce reformulée garde les mêmes chiffres, la même mise en forme
+    et une longueur proche (pour que le CV tienne toujours sur une page)."""
+    return (
+        _nombres(nouvelle) == _nombres(ancienne)
+        and all(nouvelle.count(m) == ancienne.count(m) for m in ("**", "](", "__", "^{"))
+        and 0.6 * len(ancienne) <= len(nouvelle) <= 1.3 * len(ancienne)
+    )
+
+
+def _reformuler(entrees: list, propositions: list[list[str]], section: str):
+    """Remplace chaque puce par sa reformulation, si elle est acceptable.
+    Renvoie (entrées, avertissements). Une puce refusée reste comme à l'origine."""
+    if len(propositions) != len(entrees):
+        return list(entrees), [f"reformulation des {section} ignorée : nombre différent"]
+    resultat, avertissements = [], []
+    for entree, nouvelles in zip(entrees, propositions):
+        if len(nouvelles) != len(entree.puces):
+            avertissements.append(f"reformulation ignorée pour « {entree.titre} » : nombre de puces différent")
+            resultat.append(entree)
+            continue
+        puces = []
+        for nouvelle, ancienne in zip(nouvelles, entree.puces):
+            if _puce_acceptable(nouvelle, ancienne):
+                puces.append(nouvelle)
+            else:
+                puces.append(ancienne)
+                avertissements.append(f"puce gardée telle quelle dans « {entree.titre} »")
+        resultat.append(entree.model_copy(update={"puces": puces}))
+    return resultat, avertissements
+
+
 def appliquer_adaptation(cv: CV, adaptation: AdaptationCV) -> tuple[CV, list[str]]:
     """Renvoie (CV adapté, avertissements). Chaque proposition refusée est signalée,
     et la partie concernée du CV reste comme à l'origine."""
     avertissements = []
     modifications = {}
+    cv_origine = cv
+
+    # 0. CV sur mesure : les puces reformulées d'abord (dans l'ordre du CV), l'ordre ensuite.
+    if isinstance(adaptation, AdaptationSurMesure):
+        experiences, a1 = _reformuler(cv.experiences, adaptation.puces_experiences, "expériences")
+        projets, a2 = _reformuler(cv.projets, adaptation.puces_projets, "projets")
+        cv = cv.model_copy(update={"experiences": experiences, "projets": projets})
+        modifications["projets"] = projets
+        avertissements += a1 + a2
 
     # 1. Titre : court, sinon refusé.
     if 0 < len(adaptation.titre) <= LONGUEUR_MAX_TITRE:
@@ -84,7 +161,7 @@ def appliquer_adaptation(cv: CV, adaptation: AdaptationCV) -> tuple[CV, list[str
         avertissements.append(f"titre refusé (vide ou trop long) : « {adaptation.titre} »")
 
     # 2. Profil : aucun chiffre inventé.
-    inventes = _nombres(adaptation.profil) - _nombres(cv.model_dump_json())
+    inventes = _nombres(adaptation.profil) - _nombres(cv_origine.model_dump_json())
     if inventes:
         avertissements.append(f"profil refusé : chiffres absents du CV {sorted(inventes)}")
     else:
@@ -117,7 +194,7 @@ def appliquer_adaptation(cv: CV, adaptation: AdaptationCV) -> tuple[CV, list[str
     modifications["competences"] = competences
 
     # model_copy : une copie modifiée ; le CV d'origine n'est jamais touché.
-    return cv.model_copy(update=modifications), avertissements
+    return cv_origine.model_copy(update={**modifications}), avertissements
 
 
 # --- Étape 7b : la lettre de motivation ------------------------------------------------
