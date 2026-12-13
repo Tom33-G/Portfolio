@@ -1,5 +1,0 @@
-# Dépôt public : seules les sources du code sont versionnées.
-# CV, lettres et Suivi_CV.xlsx contiennent des données personnelles -> jamais commités.
-/*
-!/.gitignore
-!/Programmation/
